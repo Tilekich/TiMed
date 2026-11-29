@@ -1,0 +1,98 @@
+// TiMed target logical schema. No database is required for MVP.
+// Catalog and receipt tables are planned additions.
+// Nullable fields are marked with ? in the diagram.
+Table users {
+  id varchar [pk, not null]
+  name varchar [not null]
+  email varchar
+  password_hash varchar
+  is_guest boolean [not null]
+  role varchar
+  goal varchar
+  onboarded boolean [not null]
+  created_at timestamp [not null]
+}
+Table storage_places {
+  id varchar [pk, not null]
+  user_id varchar [not null]
+  name varchar [not null]
+  icon varchar [not null]
+  tone varchar [not null]
+}
+Table medications {
+  id varchar [pk, not null]
+  user_id varchar [not null]
+  place_id varchar [not null]
+  catalog_id varchar
+  name varchar [not null]
+  barcode varchar
+  quantity decimal [not null]
+  unit varchar [not null]
+  expires_on date [not null]
+  added_at timestamp [not null]
+}
+Table reminders {
+  id varchar [pk, not null]
+  medication_id varchar [not null]
+  time time [not null]
+  dose decimal [not null]
+}
+Table intakes {
+  id varchar [pk, not null]
+  reminder_id varchar [not null]
+  date date [not null]
+  time time [not null]
+  quantity decimal [not null]
+  taken_at timestamp [not null]
+  indexes {
+    (reminder_id, date) [unique]
+  }
+}
+Table purchases {
+  id varchar [pk, not null]
+  user_id varchar [not null]
+  medication_id varchar
+  name varchar [not null]
+  quantity decimal [not null]
+  unit varchar [not null]
+  kind varchar [not null]
+  date date [not null]
+  created_at timestamp [not null]
+}
+Table medication_catalog {
+  id varchar [pk, not null]
+  barcode varchar [unique, not null]
+  name varchar [not null]
+  dosage varchar
+  form varchar
+  manufacturer varchar
+  pack_size decimal
+}
+Table receipt_drafts {
+  id varchar [pk, not null]
+  user_id varchar [not null]
+  raw_text text [not null]
+  created_at timestamp [not null]
+}
+Table receipt_items {
+  id varchar [pk, not null]
+  receipt_id varchar [not null]
+  catalog_id varchar
+  recognized_name varchar [not null]
+  quantity decimal
+  unit varchar
+  expires_on date
+  place_id varchar
+}
+Ref: users.id < storage_places.user_id
+Ref: users.id < medications.user_id
+Ref: storage_places.id < medications.place_id
+Ref: medication_catalog.id < medications.catalog_id
+Ref: medications.id < reminders.medication_id
+Ref: reminders.id < intakes.reminder_id
+Ref: users.id < purchases.user_id
+Ref: medications.id < purchases.medication_id
+Ref: users.id < receipt_drafts.user_id
+Ref: receipt_drafts.id < receipt_items.receipt_id
+Ref: medication_catalog.id < receipt_items.catalog_id
+Ref: storage_places.id < receipt_items.place_id

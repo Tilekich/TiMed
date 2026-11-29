@@ -1,0 +1,4531 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#195A5F">
+  <meta name="description" content="TiMed — спокойный трекер домашней аптечки: расписание приёмов, остатки, сроки годности и места хранения.">
+  <title>TiMed — трекер домашней аптечки</title>
+
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&family=Space+Mono:wght@400;700&display=swap" rel="stylesheet">
+  <style>
+/* ============================================================
+   TiMed — design tokens
+   Deep Teal #195A5F · Care Teal #12B8B0 · Coral #D97F6C · Warm White #F3EDE6
+   ============================================================ */
+:root {
+  --deep: #195A5F;
+  --deep-2: #134A4E;
+  --deep-3: #0E3A3E;
+  --care: #12B8B0;
+  --care-bright: #2FD3C9;
+  --care-ink: #0B4C49;
+  --care-soft: #DDF5F1;
+  --coral: #D97F6C;
+  --coral-deep: #B95F4B;
+  --coral-soft: #FAE6DF;
+  --coral-ink: #6E2D20;
+  --bg: #F3EDE6;
+  --bg-2: #EAE1D6;
+  --card: #FFFCF7;
+  --card-2: #FBF6EF;
+  --ink: #17383B;
+  --muted: #6E817F;
+  --line: #E5DACF;
+  --amber: #A97C33;
+  --amber-soft: #F7EDD8;
+  --sky-soft: #E3EFF0;
+  --radius-lg: 24px;
+  --radius-md: 18px;
+  --radius-sm: 12px;
+  --font: "Manrope", "Segoe UI", system-ui, -apple-system, sans-serif;
+  --mono: "Space Mono", "Cascadia Mono", Consolas, monospace;
+  --shadow-sm: 0 1px 2px rgba(25, 90, 95, .05), 0 5px 16px rgba(25, 90, 95, .04);
+  --shadow-md: 0 12px 32px rgba(25, 90, 95, .12);
+  --shadow-lg: 0 24px 60px rgba(10, 40, 42, .24);
+  --safe-t: env(safe-area-inset-top, 0px);
+  --safe-b: env(safe-area-inset-bottom, 0px);
+  --tab-h: 68px;
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+html, body { max-width: 100%; overflow-x: hidden; }
+body {
+  margin: 0;
+  min-height: 100dvh;
+  color: var(--ink);
+  font-family: var(--font);
+  font-size: 15px;
+  line-height: 1.4;
+  background:
+    radial-gradient(1100px 680px at 8% -8%, rgba(18, 184, 176, .11), transparent 62%),
+    radial-gradient(900px 620px at 108% 14%, rgba(217, 127, 108, .10), transparent 60%),
+    var(--bg);
+  -webkit-tap-highlight-color: transparent;
+}
+h1, h2, h3, p { margin: 0; }
+img, svg { display: block; max-width: 100%; }
+button, input, select, textarea { font: inherit; color: inherit; }
+button { border: 0; padding: 0; background: none; cursor: pointer; }
+button:disabled { cursor: default; }
+[hidden] { display: none !important; }
+:focus-visible { outline: 2px solid var(--care); outline-offset: 3px; }
+::selection { background: var(--care); color: var(--deep-3); }
+
+.icon {
+  width: 20px;
+  height: 20px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  flex: none;
+}
+.sprite { position: absolute; width: 0; height: 0; overflow: hidden; }
+.sr-only {
+  position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
+  overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0;
+}
+
+/* ============================================================
+   Ambient background + application shell
+   ============================================================ */
+.ambient { position: fixed; inset: 0; pointer-events: none; overflow: hidden; z-index: 0; }
+.ambient__glow { position: absolute; display: block; border-radius: 50%; filter: blur(2px); }
+.ambient__glow--a {
+  width: 520px; height: 520px; top: -260px; left: -220px;
+  background: radial-gradient(circle, rgba(18, 184, 176, .18), transparent 68%);
+}
+.ambient__glow--b {
+  width: 460px; height: 460px; bottom: -240px; right: -200px;
+  background: radial-gradient(circle, rgba(217, 127, 108, .16), transparent 68%);
+}
+
+.app {
+  position: relative;
+  z-index: 1;
+  width: 100%;
+  max-width: 480px;
+  height: 100dvh;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--bg);
+  box-shadow: 0 0 0 1px rgba(25, 90, 95, .06), 0 34px 110px rgba(25, 90, 95, .13);
+}
+
+.view {
+  flex: 1;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 0 0 calc(var(--tab-h) + 34px + var(--safe-b));
+  scrollbar-width: none;
+  outline: none;
+}
+.view::-webkit-scrollbar { width: 0; height: 0; }
+
+/* ============================================================
+   Typography helpers, buttons, tags
+   ============================================================ */
+.mono { font-family: var(--mono); }
+.eyebrow {
+  font-family: var(--mono);
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: .14em;
+  text-transform: uppercase;
+}
+.text-muted { color: var(--muted); }
+
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 50px;
+  padding: 0 18px;
+  border: 0;
+  border-radius: 15px;
+  font-size: 14px;
+  font-weight: 800;
+  letter-spacing: -.01em;
+  text-align: center;
+  transition: transform .18s ease, background .18s ease, box-shadow .18s ease, opacity .18s ease;
+}
+.btn:active { transform: scale(.975); }
+.btn--primary {
+  color: var(--deep-3);
+  background: linear-gradient(135deg, var(--care-bright), var(--care));
+  box-shadow: 0 8px 22px rgba(18, 184, 176, .28);
+}
+.btn--primary:hover { background: var(--care-bright); }
+.btn--deep { color: #fff; background: var(--deep); box-shadow: 0 8px 20px rgba(25, 90, 95, .2); }
+.btn--ghost { color: var(--ink); background: var(--card); border: 1px solid var(--line); }
+.btn--ghost:hover { background: var(--card-2); }
+.btn--danger { color: #fff; background: var(--coral-deep); box-shadow: 0 8px 20px rgba(185, 95, 75, .22); }
+.btn--coral { color: var(--coral-ink); background: var(--coral-soft); border: 1px solid rgba(217, 127, 108, .35); }
+.btn--dark-ghost { color: #fff; background: rgba(255, 255, 255, .08); border: 1px solid rgba(255, 255, 255, .16); }
+.btn--sm { width: auto; min-height: 42px; padding: 0 14px; border-radius: 12px; font-size: 12.5px; }
+.btn[disabled] { opacity: .42; pointer-events: none; box-shadow: none; }
+.btn + .btn { margin-top: 8px; }
+.btn .icon { width: 18px; height: 18px; }
+
+.icon-btn {
+  width: 42px;
+  height: 42px;
+  border-radius: 14px;
+  display: grid;
+  place-items: center;
+  color: var(--deep);
+  background: rgba(255, 255, 255, .14);
+  border: 1px solid rgba(255, 255, 255, .2);
+  transition: background .18s ease, transform .18s ease;
+  flex: none;
+}
+.icon-btn:active { transform: scale(.93); }
+.icon-btn--dark { background: rgba(255, 255, 255, .08); color: #fff; }
+.icon-btn--plain { color: var(--muted); background: var(--card); border: 1px solid var(--line); }
+
+.tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 7px;
+  border-radius: 7px;
+  font-size: 9.5px;
+  font-weight: 800;
+  letter-spacing: .015em;
+  white-space: nowrap;
+  line-height: 1.2;
+}
+.tag--ok { color: var(--care-ink); background: var(--care-soft); }
+.tag--soon { color: var(--coral-ink); background: var(--coral-soft); }
+.tag--expired { color: #fff; background: var(--coral-deep); }
+.tag--low { color: var(--amber); background: var(--amber-soft); }
+
+/* ============================================================
+   Brand
+   ============================================================ */
+.brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 18px;
+  font-weight: 800;
+  letter-spacing: -.035em;
+  line-height: 1;
+}
+.brand em { font-style: normal; color: var(--care); }
+.brand__mark {
+  width: 30px;
+  height: 30px;
+  border-radius: 10px;
+  display: grid;
+  place-items: center;
+  color: var(--care);
+  background: rgba(18, 184, 176, .13);
+  border: 1px solid rgba(18, 184, 176, .18);
+  flex: none;
+}
+.brand__mark .icon { width: 17px; height: 17px; }
+.brand--light { color: #fff; }
+.brand--light .brand__mark {
+  color: var(--care-bright);
+  background: rgba(255, 255, 255, .1);
+  border-color: rgba(255, 255, 255, .16);
+}
+.brand--light em { color: var(--care-bright); }
+
+/* ============================================================
+   Hero (Today)
+   ============================================================ */
+.hero {
+  position: relative;
+  overflow: hidden;
+  color: #fff;
+  padding: calc(16px + var(--safe-t)) 20px 28px;
+  border-radius: 0 0 30px 30px;
+  background: linear-gradient(145deg, #195A5F 0%, #134A4E 58%, #0E3A3E 100%);
+}
+.hero::before {
+  content: "";
+  position: absolute;
+  width: 250px; height: 250px;
+  right: -110px; top: -120px;
+  border-radius: 50%;
+  border: 1px solid rgba(47, 211, 201, .18);
+  box-shadow: 0 0 0 34px rgba(47, 211, 201, .035), 0 0 0 72px rgba(47, 211, 201, .025);
+}
+.hero::after {
+  content: "";
+  position: absolute;
+  width: 160px; height: 160px;
+  left: -82px; bottom: -92px;
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(217, 127, 108, .25), transparent 68%);
+}
+.hero > * { position: relative; z-index: 1; }
+.hero__top { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.hero__date {
+  margin-left: auto;
+  color: rgba(255, 255, 255, .55);
+  font-family: var(--mono);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: .1em;
+  text-transform: uppercase;
+  text-align: right;
+}
+.avatar {
+  width: 38px;
+  height: 38px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  flex: none;
+  color: var(--deep-3);
+  background: linear-gradient(135deg, var(--care-bright), var(--care));
+  border: 2px solid rgba(255, 255, 255, .22);
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: -.02em;
+}
+.hero__body {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  margin-top: 24px;
+}
+.hero__eyebrow {
+  margin-bottom: 8px;
+  color: var(--care-bright);
+  font-family: var(--mono);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: .14em;
+  text-transform: uppercase;
+}
+.hero h1 {
+  margin-bottom: 7px;
+  font-size: 28px;
+  font-weight: 800;
+  line-height: 1.08;
+  letter-spacing: -.04em;
+}
+.hero__sub {
+  max-width: 250px;
+  color: rgba(255, 255, 255, .64);
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+
+.ring { position: relative; width: 88px; height: 88px; flex: none; }
+.ring svg { width: 88px; height: 88px; overflow: visible; }
+.ring__track { stroke: rgba(255, 255, 255, .14); }
+.ring__bar {
+  stroke: var(--care-bright);
+  stroke-linecap: round;
+  stroke-dasharray: var(--circ, 219.9);
+  stroke-dashoffset: var(--offset, 219.9);
+  filter: drop-shadow(0 0 5px rgba(47, 211, 201, .35));
+  animation: ring-fill .9s cubic-bezier(.2, .8, .2, 1) both;
+}
+.ring__center {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+}
+.ring__value { font-family: var(--mono); font-size: 21px; font-weight: 700; line-height: 1; letter-spacing: -.04em; }
+.ring__label { color: rgba(255, 255, 255, .5); font-size: 8px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; }
+
+.hero__stats {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+  margin-top: 20px;
+  padding-top: 15px;
+  border-top: 1px solid rgba(255, 255, 255, .11);
+}
+.hero__stat b {
+  display: block;
+  margin-bottom: 2px;
+  font-family: var(--mono);
+  font-size: 16px;
+  font-weight: 700;
+  letter-spacing: -.03em;
+}
+.hero__stat span { color: rgba(255, 255, 255, .5); font-size: 9.5px; font-weight: 600; }
+
+/* ============================================================
+   Expiry alert
+   ============================================================ */
+.alert-card {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  width: calc(100% - 40px);
+  margin: -17px 20px 0;
+  padding: 13px 13px 13px 14px;
+  border: 1px solid rgba(217, 127, 108, .3);
+  border-radius: 18px;
+  background: linear-gradient(120deg, #FFF9F5, var(--coral-soft));
+  box-shadow: var(--shadow-md);
+  text-align: left;
+  transition: transform .18s ease, box-shadow .18s ease;
+}
+.alert-card:active { transform: scale(.985); }
+.alert-card__icon {
+  width: 38px; height: 38px;
+  border-radius: 12px;
+  display: grid;
+  place-items: center;
+  flex: none;
+  color: var(--coral-ink);
+  background: rgba(217, 127, 108, .22);
+}
+.alert-card__icon .icon { width: 19px; height: 19px; }
+.alert-card__body { flex: 1; min-width: 0; }
+.alert-card b { display: block; color: var(--coral-ink); font-size: 13px; font-weight: 800; letter-spacing: -.01em; }
+.alert-card small { display: block; margin-top: 2px; color: #98604F; font-size: 10.5px; line-height: 1.35; }
+.alert-card > .icon { width: 17px; height: 17px; color: #B77B6B; }
+
+/* ============================================================
+   Sections, dose timeline
+   ============================================================ */
+.section { padding: 22px 20px 0; }
+.section__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+.section__head h2 { font-size: 17px; font-weight: 800; letter-spacing: -.025em; }
+.section__link {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  min-height: 32px;
+  color: var(--deep);
+  font-size: 11.5px;
+  font-weight: 800;
+}
+.section__link .icon { width: 14px; height: 14px; }
+.section__link--coral { color: var(--coral-deep); }
+
+.doses { display: flex; flex-direction: column; gap: 9px; }
+.dose {
+  position: relative;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 12px 12px 12px 13px;
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  background: var(--card);
+  box-shadow: var(--shadow-sm);
+  text-align: left;
+  transition: transform .2s ease, background .25s ease, border-color .25s ease, box-shadow .2s ease;
+}
+.dose:active { transform: scale(.985); }
+.dose__time {
+  width: 47px;
+  flex: none;
+  font-family: var(--mono);
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--deep);
+  letter-spacing: -.03em;
+}
+.dose__flag {
+  display: block;
+  margin-top: 3px;
+  color: var(--care-ink);
+  font-family: var(--font);
+  font-size: 8px;
+  font-weight: 800;
+  letter-spacing: .06em;
+  text-transform: uppercase;
+  opacity: .75;
+}
+.dose__body { flex: 1; min-width: 0; }
+.dose__title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: 13.5px;
+  font-weight: 800;
+  line-height: 1.25;
+  letter-spacing: -.015em;
+}
+.dose__title span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dose__meta {
+  margin-top: 4px;
+  color: var(--muted);
+  font-size: 10.5px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.dose__check {
+  width: 29px;
+  height: 29px;
+  border: 2px solid rgba(18, 184, 176, .5);
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  flex: none;
+  color: transparent;
+  background: transparent;
+  transition: background .22s ease, color .22s ease, border-color .22s ease, transform .2s ease;
+}
+.dose__check .icon { width: 15px; height: 15px; stroke-width: 2.6; }
+.dose.is-done { background: #EFF7F4; border-color: rgba(18, 184, 176, .2); box-shadow: none; }
+.dose.is-done .dose__check { color: #fff; background: var(--care); border-color: var(--care); transform: scale(1.04); }
+.dose.is-done .dose__time { color: var(--muted); }
+.dose.is-done .dose__title { color: var(--muted); }
+.dose.is-done .dose__title span { text-decoration: line-through; text-decoration-thickness: 1.5px; }
+.dose.is-done .dose__meta { opacity: .7; }
+.dose.is-next { border-color: rgba(18, 184, 176, .36); box-shadow: 0 0 0 3px rgba(18, 184, 176, .07), var(--shadow-sm); }
+.dose.is-empty { opacity: .62; }
+
+/* ============================================================
+   Empty states
+   ============================================================ */
+.empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 28px 8px 10px;
+  text-align: center;
+}
+.empty__leaf {
+  width: 86px; height: 86px;
+  border-radius: 28px;
+  display: grid;
+  place-items: center;
+  margin-bottom: 16px;
+  color: var(--deep);
+  background: linear-gradient(145deg, #E4F5F0, #F7F0E6);
+  border: 1px solid rgba(18, 184, 176, .16);
+  box-shadow: var(--shadow-sm);
+  transform: rotate(-4deg);
+  animation: leaf-sway 5s ease-in-out infinite;
+}
+.empty__leaf .icon { width: 43px; height: 43px; stroke-width: 1.5; color: var(--care); }
+.empty h3 { margin-bottom: 6px; font-size: 17px; font-weight: 800; letter-spacing: -.025em; }
+.empty p { max-width: 265px; margin-bottom: 18px; color: var(--muted); font-size: 12.5px; line-height: 1.5; }
+.empty .btn { max-width: 300px; }
+.empty .btn + .btn { margin-top: 8px; }
+
+.schedule-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  padding: 20px 16px;
+  border: 1px dashed rgba(25, 90, 95, .22);
+  border-radius: 18px;
+  background: rgba(255, 252, 247, .5);
+  text-align: center;
+}
+.schedule-empty__icon {
+  width: 46px;
+  height: 46px;
+  display: grid;
+  place-items: center;
+  border-radius: 14px;
+  color: var(--care);
+  background: var(--care-soft);
+}
+.schedule-empty__icon .icon { width: 23px; height: 23px; }
+.schedule-empty b { display: block; font-size: 13px; font-weight: 800; letter-spacing: -.01em; }
+.schedule-empty p { max-width: 280px; margin-top: 4px; color: var(--muted); font-size: 10.5px; line-height: 1.45; }
+.schedule-empty .btn { width: 100%; max-width: 240px; }
+
+.places-mini { display: flex; gap: 8px; flex-direction: column; }
+.places-mini__item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 15px;
+  background: var(--card);
+  box-shadow: var(--shadow-sm);
+  text-align: left;
+  transition: transform .18s ease, border-color .18s ease;
+}
+.places-mini__item:active { transform: scale(.985); }
+.places-mini__icon {
+  width: 36px;
+  height: 36px;
+  display: grid;
+  place-items: center;
+  flex: none;
+  border-radius: 11px;
+  color: var(--deep);
+  background: var(--care-soft);
+}
+.places-mini__icon .icon { width: 18px; height: 18px; }
+.places-mini__item > span:last-child { flex: 1; min-width: 0; }
+.places-mini__item b { display: block; font-size: 12px; font-weight: 800; }
+.places-mini__item small { display: block; margin-top: 1px; color: var(--muted); font-size: 9.5px; }
+
+.search-empty {
+  padding: 34px 20px;
+  text-align: center;
+  color: var(--muted);
+  font-size: 12.5px;
+}
+.search-empty b { display: block; margin-bottom: 5px; color: var(--ink); font-size: 14px; }
+
+/* ============================================================
+   Bottom tab bar
+   ============================================================ */
+.tabbar {
+  position: absolute;
+  left: 12px;
+  right: 12px;
+  bottom: calc(10px + var(--safe-b));
+  z-index: 30;
+  height: var(--tab-h);
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  align-items: center;
+  padding: 0 4px;
+  border: 1px solid var(--line);
+  border-radius: 24px;
+  background: rgba(255, 252, 247, .93);
+  box-shadow: 0 14px 38px rgba(25, 90, 95, .16);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+}
+.tabbar__item {
+  position: relative;
+  min-height: 48px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  border-radius: 15px;
+  color: var(--muted);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: -.01em;
+  transition: color .2s ease, background .2s ease, transform .2s ease;
+}
+.tabbar__item .icon { width: 20px; height: 20px; }
+.tabbar__item:active { transform: scale(.94); }
+.tabbar__item.is-active { color: var(--deep); background: var(--care-soft); }
+.tabbar__item.is-active .icon { stroke-width: 2.1; }
+.tabbar__add {
+  width: 55px;
+  height: 55px;
+  justify-self: center;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  color: var(--deep-3);
+  background: linear-gradient(145deg, var(--care-bright), var(--care));
+  border: 4px solid var(--bg);
+  box-shadow: 0 10px 24px rgba(18, 184, 176, .38), inset 0 1px 0 rgba(255, 255, 255, .45);
+  transform: translateY(-14px);
+  transition: transform .2s ease, box-shadow .2s ease;
+}
+.tabbar__add .icon { width: 25px; height: 25px; stroke-width: 2.5; }
+.tabbar__add:active { transform: translateY(-10px) scale(.93); }
+
+/* ============================================================
+   Page headers (Kit / Places / More)
+   ============================================================ */
+.page-head {
+  position: relative;
+  overflow: hidden;
+  padding: calc(18px + var(--safe-t)) 20px 36px;
+  border-radius: 0 0 30px 30px;
+  color: #fff;
+  background: linear-gradient(145deg, #195A5F 0%, #134A4E 62%, #0E3A3E 100%);
+}
+.page-head::before {
+  content: "";
+  position: absolute;
+  width: 210px; height: 210px;
+  right: -100px; top: -105px;
+  border-radius: 50%;
+  border: 1px solid rgba(47, 211, 201, .16);
+  box-shadow: 0 0 0 30px rgba(47, 211, 201, .03), 0 0 0 62px rgba(47, 211, 201, .022);
+}
+.page-head > * { position: relative; z-index: 1; }
+.page-head__row { display: flex; align-items: flex-start; justify-content: space-between; gap: 14px; }
+.page-head__eyebrow {
+  margin-bottom: 7px;
+  color: var(--care-bright);
+  font-family: var(--mono);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: .14em;
+  text-transform: uppercase;
+}
+.page-head h1 { font-size: 26px; font-weight: 800; line-height: 1.08; letter-spacing: -.04em; }
+.page-head__sub { margin-top: 6px; color: rgba(255, 255, 255, .62); font-size: 12px; line-height: 1.4; }
+.page-head__sub strong { color: var(--care-bright); font-weight: 800; }
+
+/* ============================================================
+   Kit screen
+   ============================================================ */
+.search-wrap { position: relative; z-index: 2; margin: -23px 20px 0; }
+.search-wrap .icon {
+  position: absolute;
+  left: 15px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 19px;
+  height: 19px;
+  color: var(--muted);
+  pointer-events: none;
+}
+.search {
+  width: 100%;
+  height: 50px;
+  padding: 0 44px 0 44px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  color: var(--ink);
+  background: var(--card);
+  box-shadow: var(--shadow-md);
+  font-size: 13.5px;
+  outline: none;
+  transition: border-color .2s ease, box-shadow .2s ease;
+}
+.search::placeholder { color: #A0AAA6; }
+.search:focus {
+  border-color: var(--care);
+  box-shadow: 0 0 0 4px rgba(18, 184, 176, .13), var(--shadow-md);
+}
+.search-clear {
+  position: absolute;
+  right: 8px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 34px; height: 34px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  color: var(--muted);
+  background: var(--bg);
+}
+.search-clear .icon { width: 14px; height: 14px; }
+
+.filters {
+  display: flex;
+  gap: 8px;
+  padding: 14px 20px 4px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.filters::-webkit-scrollbar { display: none; }
+.chip {
+  flex: none;
+  min-height: 37px;
+  padding: 0 13px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  color: var(--muted);
+  background: var(--card);
+  font-size: 11.5px;
+  font-weight: 700;
+  transition: color .2s ease, background .2s ease, border-color .2s ease, transform .2s ease;
+}
+.chip:active { transform: scale(.96); }
+.chip__count { font-family: var(--mono); font-size: 9px; opacity: .55; }
+.chip.is-active { color: #fff; background: var(--deep); border-color: var(--deep); }
+.chip.is-active .chip__count { opacity: .7; color: var(--care-bright); }
+.chip--soon.is-active { background: var(--coral-deep); border-color: var(--coral-deep); }
+.chip--soon.is-active .chip__count { color: #FFD8CE; }
+.chip--low.is-active { background: var(--amber); border-color: var(--amber); }
+
+.kit-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 13px 20px 0;
+  color: var(--muted);
+  font-size: 10.5px;
+  font-weight: 600;
+}
+.kit-meta .mono { color: var(--ink); font-size: 10px; }
+
+.med-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 10px 20px 0;
+}
+.med-card {
+  width: 100%;
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 13px;
+  border: 1px solid var(--line);
+  border-radius: 19px;
+  background: var(--card);
+  box-shadow: var(--shadow-sm);
+  text-align: left;
+  cursor: pointer;
+  transition: transform .18s ease, box-shadow .18s ease, border-color .18s ease;
+}
+.med-card:active { transform: scale(.988); }
+.med-card__icon {
+  width: 45px; height: 45px;
+  border-radius: 14px;
+  display: grid;
+  place-items: center;
+  flex: none;
+  color: var(--deep);
+  background: var(--care-soft);
+}
+.med-card__icon .icon { width: 21px; height: 21px; }
+.med-card:nth-child(3n + 2) .med-card__icon { color: var(--coral-ink); background: var(--coral-soft); }
+.med-card:nth-child(3n + 3) .med-card__icon { color: var(--amber); background: var(--amber-soft); }
+.med-card__main { flex: 1; min-width: 0; }
+.med-card__top { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+.med-card h3 {
+  min-width: 0;
+  font-size: 13.5px;
+  font-weight: 800;
+  line-height: 1.3;
+  letter-spacing: -.015em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+}
+.med-card__meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  margin-top: 6px;
+  color: var(--muted);
+  font-size: 10.5px;
+}
+.med-card__meta span { display: inline-flex; align-items: center; gap: 4px; }
+.med-card__meta .icon { width: 12px; height: 12px; opacity: .8; }
+.med-card__foot { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 9px; }
+.med-card__place {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 600;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.med-card__place .icon { width: 12px; height: 12px; color: var(--deep); opacity: .65; }
+.stock {
+  width: 72px;
+  height: 4px;
+  flex: none;
+  overflow: hidden;
+  border-radius: 99px;
+  background: var(--bg-2);
+}
+.stock span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--care);
+  transition: width .5s cubic-bezier(.2, .8, .2, 1);
+}
+.med-card.is-low .stock span { background: var(--coral); }
+.med-card.is-expired .med-card__icon { color: var(--coral-ink); background: var(--coral-soft); }
+
+/* ============================================================
+   Places screen
+   ============================================================ */
+.places-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  padding: 12px 20px 0;
+}
+.place-card {
+  position: relative;
+  min-height: 132px;
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 20px;
+  background: var(--card);
+  box-shadow: var(--shadow-sm);
+  text-align: left;
+  cursor: pointer;
+  transition: transform .18s ease, box-shadow .18s ease;
+}
+.place-card:active { transform: scale(.975); }
+.place-card::after {
+  content: "";
+  position: absolute;
+  width: 78px; height: 78px;
+  right: -28px; bottom: -36px;
+  border-radius: 50%;
+  background: var(--care-soft);
+  opacity: .55;
+}
+.place-card__icon {
+  width: 41px; height: 41px;
+  border-radius: 13px;
+  display: grid;
+  place-items: center;
+  color: var(--deep);
+  background: var(--care-soft);
+}
+.place-card__icon .icon { width: 21px; height: 21px; }
+.place-card h3 {
+  position: relative;
+  z-index: 1;
+  margin-top: auto;
+  padding-top: 13px;
+  font-size: 13.5px;
+  font-weight: 800;
+  line-height: 1.25;
+  letter-spacing: -.02em;
+}
+.place-card p {
+  position: relative;
+  z-index: 1;
+  margin-top: 3px;
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 600;
+}
+.place-card[data-tone="sand"] .place-card__icon { color: var(--amber); background: var(--amber-soft); }
+.place-card[data-tone="sand"]::after { background: var(--amber-soft); }
+.place-card[data-tone="coral"] .place-card__icon { color: var(--coral-ink); background: var(--coral-soft); }
+.place-card[data-tone="coral"]::after { background: var(--coral-soft); }
+.place-card[data-tone="sky"] .place-card__icon { color: #2F6670; background: var(--sky-soft); }
+.place-card[data-tone="sky"]::after { background: var(--sky-soft); }
+.place-card--add {
+  grid-column: 1 / -1;
+  min-height: 76px;
+  flex-direction: row;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 10px;
+  padding: 12px 14px;
+  border-style: dashed;
+  border-color: rgba(25, 90, 95, .25);
+  background: transparent;
+  color: var(--deep);
+  text-align: left;
+  box-shadow: none;
+}
+.place-card--add::after { display: none; }
+.place-card--add .place-card__icon { width: 38px; height: 38px; background: rgba(18, 184, 176, .12); color: var(--deep); }
+.place-card--add .place-card__body { flex: 1; }
+.place-card--add b { display: block; font-size: 12.5px; font-weight: 800; }
+.place-card--add small { display: block; margin-top: 2px; color: var(--muted); font-size: 9.5px; font-weight: 600; }
+.place-card__names {
+  position: relative;
+  z-index: 1;
+  width: 100%;
+  margin-top: 2px !important;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: #8B9994 !important;
+  font-size: 9px !important;
+}
+
+/* ============================================================
+   More / profile
+   ============================================================ */
+.profile-card {
+  position: relative;
+  margin: 18px 20px 0;
+  padding: 18px;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  background: var(--card);
+  box-shadow: var(--shadow-sm);
+}
+.profile-card::after {
+  content: "";
+  position: absolute;
+  width: 120px; height: 120px;
+  right: -52px; top: -58px;
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(18, 184, 176, .16), transparent 70%);
+  pointer-events: none;
+}
+.profile-top { position: relative; z-index: 1; display: flex; align-items: center; gap: 13px; }
+.avatar-lg {
+  width: 58px; height: 58px;
+  border-radius: 19px;
+  display: grid;
+  place-items: center;
+  flex: none;
+  color: #fff;
+  background: linear-gradient(135deg, var(--deep), var(--care));
+  box-shadow: 0 10px 22px rgba(25, 90, 95, .2);
+  font-size: 19px;
+  font-weight: 800;
+  letter-spacing: -.03em;
+}
+.profile-card h1 { font-size: 20px; font-weight: 800; letter-spacing: -.03em; line-height: 1.15; }
+.profile-card__mail { margin-top: 3px; color: var(--muted); font-size: 11px; overflow-wrap: anywhere; }
+.profile-badge {
+  display: inline-flex;
+  margin-top: 6px;
+  padding: 3px 7px;
+  border-radius: 6px;
+  color: var(--care-ink);
+  background: var(--care-soft);
+  font-family: var(--mono);
+  font-size: 8px;
+  font-weight: 700;
+  letter-spacing: .05em;
+  text-transform: uppercase;
+}
+.answers { position: relative; z-index: 1; display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 15px; }
+.answer {
+  min-width: 0;
+  padding: 9px 11px;
+  border: 1px solid var(--line);
+  border-radius: 13px;
+  background: var(--bg);
+}
+.answer span {
+  display: block;
+  margin-bottom: 3px;
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 7.5px;
+  font-weight: 700;
+  letter-spacing: .08em;
+  text-transform: uppercase;
+}
+.answer b { display: block; font-size: 11.5px; font-weight: 800; line-height: 1.3; }
+.answers__edit { margin-top: 9px; }
+.link-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 32px;
+  color: var(--deep);
+  font-size: 10.5px;
+  font-weight: 800;
+}
+.link-btn .icon { width: 13px; height: 13px; }
+
+.stats-row { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 10px 20px 0; }
+.stat-card {
+  padding: 12px 8px;
+  border: 1px solid var(--line);
+  border-radius: 17px;
+  background: var(--card);
+  text-align: center;
+  box-shadow: var(--shadow-sm);
+}
+.stat-card b {
+  display: block;
+  margin-bottom: 2px;
+  color: var(--deep);
+  font-family: var(--mono);
+  font-size: 18px;
+  font-weight: 700;
+  letter-spacing: -.04em;
+}
+.stat-card span { color: var(--muted); font-size: 9px; font-weight: 700; }
+
+.menu { display: flex; flex-direction: column; gap: 8px; padding: 20px 20px 0; }
+.menu__label {
+  padding: 4px 2px 2px;
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 8.5px;
+  font-weight: 700;
+  letter-spacing: .12em;
+  text-transform: uppercase;
+}
+.menu-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 11px 12px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--card);
+  box-shadow: var(--shadow-sm);
+  text-align: left;
+  transition: transform .18s ease, background .18s ease;
+}
+.menu-item:active { transform: scale(.99); }
+.menu-item__icon {
+  width: 38px; height: 38px;
+  border-radius: 11px;
+  display: grid;
+  place-items: center;
+  flex: none;
+  color: var(--deep);
+  background: var(--bg);
+}
+.menu-item__icon .icon { width: 18px; height: 18px; }
+.menu-item__body { flex: 1; min-width: 0; }
+.menu-item_b, .menu-item b { display: block; font-size: 12.5px; font-weight: 800; letter-spacing: -.01em; }
+.menu-item small { display: block; margin-top: 2px; color: var(--muted); font-size: 9.5px; font-weight: 500; }
+.menu-item > .icon { width: 15px; height: 15px; color: #B9C3BF; flex: none; }
+.menu-item--danger .menu-item__icon { color: var(--coral-ink); background: var(--coral-soft); }
+.menu-item--danger b { color: var(--coral-deep); }
+.menu-item--accent .menu-item__icon { color: var(--care-ink); background: var(--care-soft); }
+.profile-footer {
+  padding: 24px 20px 8px;
+  text-align: center;
+  color: #A7B1AC;
+  font-family: var(--mono);
+  font-size: 8.5px;
+  font-weight: 700;
+  letter-spacing: .1em;
+  text-transform: uppercase;
+}
+
+/* ============================================================
+   Sheets (bottom modals)
+   ============================================================ */
+.sheet {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  pointer-events: none;
+}
+.sheet__backdrop {
+  position: absolute;
+  inset: 0;
+  background: rgba(8, 34, 36, .52);
+  opacity: 0;
+  backdrop-filter: blur(3px);
+  -webkit-backdrop-filter: blur(3px);
+  transition: opacity .28s ease;
+}
+.sheet__panel {
+  position: relative;
+  width: 100%;
+  max-width: 480px;
+  max-height: 91dvh;
+  padding: 8px 20px calc(22px + var(--safe-b));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border-radius: 28px 28px 0 0;
+  background: var(--bg);
+  box-shadow: 0 -20px 60px rgba(8, 34, 36, .28);
+  transform: translateY(102%);
+  transition: transform .34s cubic-bezier(.2, .9, .25, 1);
+  pointer-events: auto;
+  scrollbar-width: none;
+}
+.sheet__panel::-webkit-scrollbar { display: none; }
+.sheet.is-open { pointer-events: auto; }
+.sheet.is-open .sheet__backdrop { opacity: 1; }
+.sheet.is-open .sheet__panel { transform: none; }
+.sheet__handle {
+  width: 42px;
+  height: 4px;
+  margin: 0 auto 14px;
+  border-radius: 99px;
+  background: #CFC4B8;
+}
+.sheet__head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 15px;
+}
+.sheet__head h2 { font-size: 21px; font-weight: 800; letter-spacing: -.035em; line-height: 1.15; }
+.sheet__head p { margin-top: 4px; color: var(--muted); font-size: 11px; line-height: 1.4; }
+.sheet__close {
+  width: 36px; height: 36px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  flex: none;
+  color: var(--muted);
+  background: var(--card);
+  border: 1px solid var(--line);
+  transition: transform .18s ease;
+}
+.sheet__close:active { transform: scale(.9); }
+.sheet__close .icon { width: 16px; height: 16px; }
+.sheet__body { padding-top: 1px; }
+.sheet__actions { margin-top: 14px; }
+.sheet__note {
+  margin-top: 12px;
+  padding: 11px 12px;
+  border-radius: 12px;
+  color: var(--muted);
+  background: rgba(255, 252, 247, .7);
+  border: 1px solid var(--line);
+  font-size: 10.5px;
+  line-height: 1.45;
+}
+.sheet__note strong { color: var(--ink); }
+
+/* Form controls */
+.field { display: block; margin-top: 13px; }
+.field__label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+  color: var(--muted);
+  font-size: 10.5px;
+  font-weight: 800;
+  letter-spacing: .02em;
+}
+.field__label .mono { font-size: 8px; letter-spacing: .06em; opacity: .75; }
+.field input, .field select {
+  width: 100%;
+  height: 49px;
+  padding: 0 13px;
+  border: 1px solid var(--line);
+  border-radius: 13px;
+  color: var(--ink);
+  background: var(--card);
+  font-size: 13.5px;
+  font-weight: 600;
+  outline: none;
+  transition: border-color .2s ease, box-shadow .2s ease;
+}
+.field input:focus, .field select:focus {
+  border-color: var(--care);
+  box-shadow: 0 0 0 4px rgba(18, 184, 176, .12);
+}
+.field input::placeholder { color: #A5AFAA; font-weight: 500; }
+.field select {
+  appearance: none;
+  padding-right: 38px;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%236E817F' stroke-width='2' stroke-linecap='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 12px center;
+  background-size: 16px;
+}
+.field input[type="month"], .field input[type="time"] { font-family: var(--mono); font-size: 12px; }
+.field-row { display: grid; grid-template-columns: 1fr 1fr; gap: 9px; }
+.field-row .field { margin-top: 13px; }
+.form-error {
+  min-height: 17px;
+  margin-top: 10px;
+  color: var(--coral-deep);
+  font-size: 11px;
+  font-weight: 700;
+}
+.form-hint { margin-top: 7px; color: var(--muted); font-size: 10px; line-height: 1.4; }
+
+/* Generic choice cards */
+.choice-card {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 13px;
+  margin-top: 9px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--card);
+  box-shadow: var(--shadow-sm);
+  text-align: left;
+  transition: transform .18s ease, border-color .2s ease;
+}
+.choice-card:active { transform: scale(.985); }
+.choice-card__icon {
+  width: 42px; height: 42px;
+  border-radius: 12px;
+  display: grid;
+  place-items: center;
+  flex: none;
+  color: var(--deep);
+  background: var(--care-soft);
+}
+.choice-card__icon .icon { width: 21px; height: 21px; }
+.choice-card__body { flex: 1; min-width: 0; }
+.choice-card b { display: block; font-size: 13px; font-weight: 800; letter-spacing: -.01em; }
+.choice-card small { display: block; margin-top: 2px; color: var(--muted); font-size: 10px; line-height: 1.35; }
+.choice-card > .icon { width: 16px; height: 16px; color: #B9C3BF; }
+.choice-card--coral .choice-card__icon { color: var(--coral-ink); background: var(--coral-soft); }
+
+/* Medicine detail */
+.detail-tagline { display: flex; align-items: center; gap: 7px; margin-top: 6px; color: var(--muted); font-size: 10.5px; }
+.detail-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 14px; }
+.info-tile {
+  min-width: 0;
+  padding: 10px 11px;
+  border: 1px solid var(--line);
+  border-radius: 13px;
+  background: var(--card);
+}
+.info-tile span {
+  display: block;
+  margin-bottom: 3px;
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 7.5px;
+  font-weight: 700;
+  letter-spacing: .09em;
+  text-transform: uppercase;
+}
+.info-tile b { display: block; font-size: 11.5px; font-weight: 800; line-height: 1.3; overflow-wrap: anywhere; }
+.stepper {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 12px;
+  padding: 11px 12px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--card);
+}
+.stepper__value { flex: 1; }
+.stepper__value b { display: block; color: var(--deep); font-family: var(--mono); font-size: 23px; font-weight: 700; line-height: 1.1; letter-spacing: -.04em; }
+.stepper__value span { display: block; margin-top: 2px; color: var(--muted); font-size: 10px; font-weight: 600; }
+.stepper__controls { display: flex; gap: 6px; }
+.step-btn {
+  width: 38px; height: 38px;
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  color: var(--deep);
+  background: var(--bg);
+  transition: transform .15s ease, background .15s ease;
+}
+.step-btn:active { transform: scale(.9); background: var(--care-soft); }
+.step-btn .icon { width: 17px; height: 17px; }
+.rem-list { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 10px; }
+.rem {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 5px 5px 10px;
+  border: 1px solid rgba(18, 184, 176, .24);
+  border-radius: 999px;
+  color: var(--care-ink);
+  background: var(--care-soft);
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 700;
+}
+.rem button {
+  width: 21px; height: 21px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  color: var(--care-ink);
+  background: rgba(25, 90, 95, .09);
+}
+.rem button .icon { width: 11px; height: 11px; }
+.rem-add { display: flex; align-items: flex-end; gap: 8px; margin-top: 10px; }
+.rem-add .field { flex: 1; margin-top: 0; }
+.rem-add .btn { width: auto; flex: none; }
+.detail-actions { display: flex; flex-direction: column; gap: 8px; margin-top: 18px; }
+
+/* Journal */
+.journal { display: flex; flex-direction: column; gap: 8px; margin-top: 4px; }
+.journal__item {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 11px 12px;
+  border: 1px solid var(--line);
+  border-radius: 15px;
+  background: var(--card);
+}
+.journal__icon {
+  width: 36px; height: 36px;
+  border-radius: 11px;
+  display: grid;
+  place-items: center;
+  flex: none;
+  color: var(--care-ink);
+  background: var(--care-soft);
+}
+.journal__icon .icon { width: 17px; height: 17px; }
+.journal__body { flex: 1; min-width: 0; }
+.journal__body b { display: block; font-size: 12px; font-weight: 800; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.journal__body small { display: block; margin-top: 2px; color: var(--muted); font-size: 9.5px; }
+.journal__qty { color: var(--deep); font-family: var(--mono); font-size: 10.5px; font-weight: 700; white-space: nowrap; }
+.journal__qty--plus { color: var(--care-ink); }
+
+/* Family / links */
+.link-box {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 12px;
+  padding: 12px;
+  border: 1px dashed rgba(25, 90, 95, .28);
+  border-radius: 13px;
+  background: var(--card);
+  color: var(--deep);
+  font-family: var(--mono);
+  font-size: 10.5px;
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+.link-box .icon { width: 15px; height: 15px; flex: none; }
+.family-illustration {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  margin: 6px 0 14px;
+}
+.family-illustration span {
+  width: 42px; height: 42px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  color: var(--deep);
+  background: var(--care-soft);
+  border: 2px solid var(--bg);
+}
+.family-illustration span:nth-child(2) { width: 54px; height: 54px; color: var(--coral-ink); background: var(--coral-soft); }
+.family-illustration span:nth-child(3) { background: var(--amber-soft); color: var(--amber); }
+.family-illustration .icon { width: 20px; height: 20px; }
+
+/* Confirm */
+.confirm-hero {
+  width: 62px; height: 62px;
+  display: grid;
+  place-items: center;
+  margin: 2px 0 14px;
+  border-radius: 20px;
+  color: var(--coral-ink);
+  background: var(--coral-soft);
+}
+.confirm-hero .icon { width: 28px; height: 28px; }
+
+/* ============================================================
+   Auth
+   ============================================================ */
+.auth {
+  position: fixed;
+  inset: 0;
+  z-index: 70;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow-y: auto;
+  padding: calc(26px + var(--safe-t)) 20px calc(24px + var(--safe-b));
+  background:
+    radial-gradient(680px 500px at 12% 0%, rgba(18, 184, 176, .16), transparent 65%),
+    radial-gradient(560px 430px at 98% 22%, rgba(217, 127, 108, .13), transparent 65%),
+    var(--bg);
+}
+.auth__inner { width: 100%; max-width: 396px; margin: auto; }
+.auth__brand { display: flex; flex-direction: column; align-items: center; margin-bottom: 20px; text-align: center; }
+.auth__logo {
+  width: 66px; height: 66px;
+  display: grid;
+  place-items: center;
+  margin-bottom: 12px;
+  border-radius: 22px;
+  color: var(--care-bright);
+  background: linear-gradient(145deg, var(--deep), var(--deep-3));
+  box-shadow: 0 18px 38px rgba(25, 90, 95, .26);
+  transform: rotate(-3deg);
+  animation: logo-float 6s ease-in-out infinite;
+}
+.auth__logo .icon { width: 34px; height: 34px; stroke-width: 1.5; }
+.auth__brand h1 { color: var(--deep); font-size: 30px; font-weight: 800; line-height: 1; letter-spacing: -.055em; }
+.auth__brand h1 em { font-style: normal; color: var(--care); }
+.auth__brand p { margin-top: 8px; color: var(--muted); font-size: 12px; line-height: 1.45; }
+.auth__card {
+  padding: 17px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  background: var(--card);
+  box-shadow: var(--shadow-md);
+}
+.segmented {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+  padding: 4px;
+  margin-bottom: 15px;
+  border-radius: 13px;
+  background: var(--bg);
+}
+.segmented button {
+  height: 37px;
+  border-radius: 10px;
+  color: var(--muted);
+  font-size: 11.5px;
+  font-weight: 800;
+  transition: color .2s ease, background .2s ease, box-shadow .2s ease;
+}
+.segmented button.is-active { color: var(--deep); background: var(--card); box-shadow: var(--shadow-sm); }
+.auth .field { margin-top: 11px; }
+.auth .field__label { font-size: 10px; }
+.auth .field input { height: 46px; font-size: 13px; }
+.auth__error { min-height: 17px; margin-top: 8px; color: var(--coral-deep); font-size: 10.5px; font-weight: 700; }
+.auth__submit { margin-top: 4px; min-height: 48px; }
+.auth__divider { display: flex; align-items: center; gap: 9px; margin: 14px 0 10px; color: #A8B1AC; font-size: 9.5px; font-weight: 700; }
+.auth__divider::before, .auth__divider::after { content: ""; height: 1px; flex: 1; background: var(--line); }
+.auth__note {
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 6px;
+  margin-top: 15px;
+  color: var(--muted);
+  font-size: 10px;
+  line-height: 1.4;
+  text-align: center;
+}
+.auth__note .icon { width: 13px; height: 13px; flex: none; margin-top: 1px; color: var(--deep); opacity: .7; }
+.password-wrap { position: relative; display: block; }
+.password-wrap input { padding-right: 44px; }
+.password-toggle {
+  position: absolute;
+  right: 5px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 36px; height: 36px;
+  border-radius: 9px;
+  display: grid;
+  place-items: center;
+  color: var(--muted);
+}
+.password-toggle .icon { width: 17px; height: 17px; }
+
+/* ============================================================
+   Onboarding
+   ============================================================ */
+.onboarding {
+  position: fixed;
+  inset: 0;
+  z-index: 75;
+  overflow-y: auto;
+  padding: calc(16px + var(--safe-t)) 20px calc(20px + var(--safe-b));
+  background:
+    radial-gradient(620px 460px at 100% 0%, rgba(18, 184, 176, .13), transparent 64%),
+    radial-gradient(520px 400px at 0% 100%, rgba(217, 127, 108, .11), transparent 64%),
+    var(--bg);
+  scrollbar-width: none;
+}
+.onboarding::-webkit-scrollbar { display: none; }
+.onb__inner {
+  width: 100%;
+  max-width: 440px;
+  min-height: calc(100dvh - 36px - var(--safe-t) - var(--safe-b));
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+}
+.onb__top { display: flex; align-items: center; gap: 12px; }
+.onb__steps { flex: 1; max-width: 180px; display: flex; gap: 5px; }
+.onb__step { height: 5px; flex: 1; border-radius: 99px; background: var(--line); transition: background .3s ease; }
+.onb__step.is-done { background: var(--care); }
+.onb__step.is-current { background: linear-gradient(90deg, var(--care), var(--care-bright)); }
+.onb__close { margin-left: auto; }
+.onb__content {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  padding: 26px 0 16px;
+  animation: rise .4s cubic-bezier(.2, .8, .2, 1) both;
+}
+.onb__eyebrow {
+  display: inline-flex;
+  align-self: flex-start;
+  padding: 5px 8px;
+  margin-bottom: 13px;
+  border-radius: 6px;
+  color: var(--care-ink);
+  background: var(--care-soft);
+  font-family: var(--mono);
+  font-size: 8.5px;
+  font-weight: 700;
+  letter-spacing: .12em;
+  text-transform: uppercase;
+}
+.onb__content h1 { color: var(--deep); font-size: 30px; font-weight: 800; line-height: 1.08; letter-spacing: -.045em; }
+.onb__content h1 span { color: var(--care); }
+.onb__sub { max-width: 330px; margin-top: 9px; color: var(--muted); font-size: 12.5px; line-height: 1.5; }
+.onb__options { display: grid; grid-template-columns: 1fr 1fr; gap: 9px; margin-top: 22px; }
+.onb-option {
+  min-height: 116px;
+  padding: 13px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 7px;
+  border: 1px solid var(--line);
+  border-radius: 17px;
+  background: var(--card);
+  box-shadow: var(--shadow-sm);
+  text-align: left;
+  transition: transform .18s ease, background .2s ease, border-color .2s ease, box-shadow .2s ease;
+}
+.onb-option:active { transform: scale(.97); }
+.onb-option__icon {
+  width: 38px; height: 38px;
+  display: grid;
+  place-items: center;
+  border-radius: 12px;
+  color: var(--deep);
+  background: var(--bg);
+  transition: background .2s ease, color .2s ease;
+}
+.onb-option__icon .icon { width: 19px; height: 19px; }
+.onb-option b { font-size: 12.5px; font-weight: 800; line-height: 1.25; letter-spacing: -.01em; }
+.onb-option small { margin-top: auto; color: var(--muted); font-size: 9px; line-height: 1.35; }
+.onb-option.is-selected {
+  border-color: var(--care);
+  background: linear-gradient(145deg, #F4FCFA, var(--care-soft));
+  box-shadow: 0 0 0 3px rgba(18, 184, 176, .12);
+}
+.onb-option.is-selected .onb-option__icon { color: var(--deep-3); background: var(--care); }
+.onb__foot { padding-top: 12px; }
+.onb__hint { min-height: 16px; margin-top: 8px; color: var(--muted); font-size: 10px; text-align: center; }
+.onb__back {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 38px;
+  margin-bottom: 3px;
+  color: var(--muted);
+  font-size: 10.5px;
+  font-weight: 800;
+}
+.onb__back .icon { width: 14px; height: 14px; }
+
+.onb-summary { display: flex; flex-direction: column; gap: 8px; margin-top: 20px; }
+.onb-summary__row {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 12px 13px;
+  border: 1px solid var(--line);
+  border-radius: 15px;
+  background: var(--card);
+}
+.onb-summary__row .onb-option__icon { width: 36px; height: 36px; background: var(--care-soft); color: var(--deep); }
+.onb-summary__body { flex: 1; min-width: 0; }
+.onb-summary__body span {
+  display: block;
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 7.5px;
+  font-weight: 700;
+  letter-spacing: .08em;
+  text-transform: uppercase;
+}
+.onb-summary__body b { display: block; margin-top: 2px; font-size: 12px; font-weight: 800; }
+.onb-summary__edit {
+  width: 32px; height: 32px;
+  display: grid;
+  place-items: center;
+  border-radius: 9px;
+  color: var(--muted);
+  background: var(--bg);
+}
+.onb-summary__edit .icon { width: 14px; height: 14px; }
+.switch {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  margin-top: 12px;
+  padding: 12px 13px;
+  border: 1px solid var(--line);
+  border-radius: 15px;
+  background: var(--card);
+  cursor: pointer;
+}
+.switch input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+.switch__track {
+  position: relative;
+  width: 44px; height: 27px;
+  flex: none;
+  border-radius: 99px;
+  background: var(--line);
+  transition: background .22s ease;
+}
+.switch__track::after {
+  content: "";
+  position: absolute;
+  top: 3px; left: 3px;
+  width: 21px; height: 21px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 2px 5px rgba(25, 90, 95, .18);
+  transition: transform .22s ease;
+}
+.switch input:checked + .switch__track { background: var(--care); }
+.switch input:checked + .switch__track::after { transform: translateX(17px); }
+.switch input:focus-visible + .switch__track { outline: 2px solid var(--care); outline-offset: 3px; }
+.switch__body { flex: 1; min-width: 0; }
+.switch__body b { display: block; font-size: 11.5px; font-weight: 800; }
+.switch__body small { display: block; margin-top: 2px; color: var(--muted); font-size: 9.5px; line-height: 1.35; }
+.onb-done-hero {
+  width: 92px; height: 92px;
+  display: grid;
+  place-items: center;
+  margin-bottom: 16px;
+  border-radius: 30px;
+  color: var(--care);
+  background: linear-gradient(145deg, #E4F5F0, #FBF3E8);
+  border: 1px solid rgba(18, 184, 176, .18);
+  box-shadow: var(--shadow-sm);
+  transform: rotate(-4deg);
+  animation: leaf-sway 5s ease-in-out infinite;
+}
+.onb-done-hero .icon { width: 48px; height: 48px; stroke-width: 1.4; }
+
+/* ============================================================
+   Scanner
+   ============================================================ */
+.scanner {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  width: 100%;
+  max-width: 480px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  padding: calc(16px + var(--safe-t)) 20px calc(20px + var(--safe-b));
+  color: #fff;
+  background:
+    radial-gradient(560px 420px at 50% 18%, rgba(18, 184, 176, .13), transparent 68%),
+    linear-gradient(160deg, #0E3A3E, #071C1E);
+  animation: fade-in .25s ease both;
+}
+.scanner__head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.scanner__stage {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 20px;
+  text-align: center;
+}
+.scanner__demo {
+  display: inline-flex;
+  padding: 4px 8px;
+  margin-bottom: 9px;
+  border: 1px solid rgba(47, 211, 201, .3);
+  border-radius: 6px;
+  color: var(--care-bright);
+  font-family: var(--mono);
+  font-size: 8px;
+  font-weight: 700;
+  letter-spacing: .1em;
+  text-transform: uppercase;
+}
+.scanner__title { font-size: 19px; font-weight: 800; letter-spacing: -.03em; }
+.scanner__frame {
+  position: relative;
+  width: 300px;
+  max-width: 86vw;
+  height: 220px;
+  overflow: hidden;
+  border-radius: 22px;
+  background: radial-gradient(circle at 35% 30%, #235154, #0A282A 72%);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .1), 0 24px 54px rgba(0, 0, 0, .4);
+}
+.scan__reader { position: absolute; inset: 0; z-index: 0; }
+.scan__reader,
+.scan__reader > div { border: 0 !important; padding: 0 !important; min-height: 0 !important; }
+.scan__reader video {
+  width: 100% !important;
+  height: 100% !important;
+  object-fit: cover;
+  display: block;
+}
+.scan__reader img, .scan__reader canvas { display: none !important; }
+.scanner__frame.is-live .scan__shelf,
+.scanner__frame.is-live .scan__product { display: none; }
+.scan__laser, .scan__corners { z-index: 2; pointer-events: none; }
+.scan__shelf { position: absolute; inset: 0; opacity: .45; }
+.scan__shelf span {
+  position: absolute;
+  display: block;
+  width: 86px; height: 25px;
+  border-radius: 5px;
+  background: rgba(255, 255, 255, .09);
+  filter: blur(1.5px);
+}
+.scan__shelf span:nth-child(1) { top: 24px; left: 18px; transform: rotate(-5deg); }
+.scan__shelf span:nth-child(2) { top: 46px; right: 12px; width: 64px; height: 38px; transform: rotate(7deg); }
+.scan__shelf span:nth-child(3) { bottom: 20px; left: 42px; width: 100px; height: 20px; transform: rotate(3deg); }
+.scan__product { position: absolute; inset: 0; display: grid; place-items: center; }
+.scan__pack {
+  width: 152px;
+  height: 92px;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  border-radius: 8px;
+  background: linear-gradient(145deg, #F8F1E8, #DACDBD);
+  box-shadow: 0 14px 30px rgba(0, 0, 0, .32);
+  transform: rotate(-4deg);
+  animation: pack-float 3.4s ease-in-out infinite;
+}
+.scan__pack i { display: block; width: 48%; height: 5px; border-radius: 3px; background: rgba(25, 90, 95, .65); }
+.scan__pack b { display: block; width: 68%; height: 17px; border-radius: 3px; background: rgba(217, 127, 108, .65); }
+.scan__barcode {
+  width: 76%;
+  height: 24px;
+  margin-top: auto;
+  background: repeating-linear-gradient(90deg, #17383B 0 2px, transparent 2px 4px, #17383B 4px 5px, transparent 5px 8px);
+  opacity: .8;
+}
+.scan__laser {
+  position: absolute;
+  left: 12px; right: 12px;
+  top: 8%;
+  height: 2px;
+  border-radius: 2px;
+  background: linear-gradient(90deg, transparent, var(--care-bright), transparent);
+  box-shadow: 0 0 18px 4px rgba(47, 211, 201, .55);
+  animation: laser 1.45s ease-in-out infinite alternate;
+}
+.scan__corners i { position: absolute; width: 25px; height: 25px; border: 0 solid var(--care-bright); }
+.scan__corners .tl { top: 10px; left: 10px; border-top-width: 2px; border-left-width: 2px; border-top-left-radius: 7px; }
+.scan__corners .tr { top: 10px; right: 10px; border-top-width: 2px; border-right-width: 2px; border-top-right-radius: 7px; }
+.scan__corners .bl { bottom: 10px; left: 10px; border-bottom-width: 2px; border-left-width: 2px; border-bottom-left-radius: 7px; }
+.scan__corners .br { bottom: 10px; right: 10px; border-bottom-width: 2px; border-right-width: 2px; border-bottom-right-radius: 7px; }
+.scanner__status {
+  min-height: 16px;
+  color: rgba(255, 255, 255, .6);
+  font-family: var(--mono);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: .12em;
+  text-transform: uppercase;
+}
+.scanner__status.is-error { color: #FFB4A6; }
+.scanner__status.is-ok { color: var(--care-bright); }
+.scanner__foot {
+  width: 100%;
+  max-width: 340px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.scanner__foot .btn { min-height: 48px; }
+.scanner__foot .btn + .btn { margin-top: 0; }
+.scanner__foot .btn--primary { color: var(--deep-3); }
+
+/* ============================================================
+   Toast
+   ============================================================ */
+.toast {
+  position: fixed;
+  left: 50%;
+  bottom: calc(98px + var(--safe-b));
+  z-index: 120;
+  max-width: min(420px, calc(100vw - 40px));
+  padding: 11px 16px;
+  border-radius: 12px;
+  color: #fff;
+  background: var(--deep-3);
+  box-shadow: var(--shadow-lg);
+  font-size: 11.5px;
+  font-weight: 700;
+  line-height: 1.4;
+  text-align: center;
+  opacity: 0;
+  pointer-events: none;
+  transform: translate(-50%, 14px);
+  transition: opacity .26s ease, transform .26s ease;
+}
+.toast.is-visible { opacity: 1; transform: translate(-50%, 0); }
+
+/* ============================================================
+   Animation utilities
+   ============================================================ */
+.in { animation: rise .45s cubic-bezier(.2, .8, .2, 1) both; animation-delay: calc(var(--i, 0) * 45ms); }
+.view.is-entering { animation: view-in .32s ease both; }
+
+@keyframes rise { from { opacity: 0; transform: translateY(13px); } to { opacity: 1; transform: none; } }
+@keyframes view-in { from { opacity: .35; } to { opacity: 1; } }
+@keyframes fade-in { from { opacity: 0; } to { opacity: 1; } }
+@keyframes ring-fill { from { stroke-dashoffset: var(--circ, 219.9); } }
+@keyframes leaf-sway { 0%, 100% { transform: rotate(-4deg); } 50% { transform: rotate(3deg); } }
+@keyframes logo-float { 0%, 100% { transform: translateY(0) rotate(-3deg); } 50% { transform: translateY(-4px) rotate(-1deg); } }
+@keyframes laser { from { top: 8%; } to { top: 90%; } }
+@keyframes pack-float { 0%, 100% { transform: translateY(0) rotate(-4deg); } 50% { transform: translateY(-5px) rotate(-2deg); } }
+@keyframes pulse-dot { 0%, 100% { box-shadow: 0 0 0 0 rgba(18, 184, 176, .35); } 50% { box-shadow: 0 0 0 6px rgba(18, 184, 176, 0); } }
+
+/* ============================================================
+   Responsive
+   ============================================================ */
+@media (min-width: 560px) {
+  body { padding: 18px 0; }
+  .app {
+    height: calc(100dvh - 36px);
+    border-radius: 32px;
+    border: 1px solid rgba(25, 90, 95, .12);
+    box-shadow: 0 40px 120px rgba(25, 90, 95, .2), 0 0 0 10px rgba(255, 252, 247, .32);
+  }
+  .hero, .page-head { border-radius: 0 0 30px 30px; }
+  .tabbar { bottom: calc(10px + var(--safe-b)); }
+  .sheet { padding-bottom: 16px; }
+  .sheet__panel { border-radius: 28px; max-height: calc(100dvh - 52px); padding-bottom: 24px; }
+  .toast { bottom: 106px; }
+  .scanner { top: 18px; bottom: 18px; height: auto; border-radius: 32px; overflow: hidden; }
+}
+
+@media (max-height: 720px) {
+  .auth {
+    align-items: flex-start;
+    padding-top: calc(16px + var(--safe-t));
+    padding-bottom: calc(14px + var(--safe-b));
+  }
+  .auth__brand { margin-bottom: 12px; }
+  .auth__logo {
+    width: 52px; height: 52px;
+    margin-bottom: 8px;
+    border-radius: 18px;
+  }
+  .auth__logo .icon { width: 27px; height: 27px; }
+  .auth__brand h1 { font-size: 26px; }
+  .auth__brand p { margin-top: 6px; font-size: 11px; }
+  .auth__card { padding: 14px; }
+  .segmented { margin-bottom: 10px; }
+  .segmented button { height: 34px; }
+  .auth .field { margin-top: 8px; }
+  .auth .field input { height: 42px; }
+  .auth__error { min-height: 15px; margin-top: 6px; }
+  .auth__submit { min-height: 44px; }
+  .auth__divider { margin: 10px 0 8px; }
+  .auth__note { margin-top: 10px; font-size: 9.5px; }
+}
+
+@media (max-width: 360px) {
+  .hero h1 { font-size: 25px; }
+  .hero__sub { font-size: 11.5px; }
+  .ring, .ring svg { width: 78px; height: 78px; }
+  .ring__value { font-size: 18px; }
+  .hero__stat b { font-size: 14px; }
+  .med-card__meta { gap: 3px 8px; }
+  .stock { width: 56px; }
+  .onb__content h1 { font-size: 26px; }
+}
+
+@media (hover: hover) {
+  .med-card:hover, .place-card:hover, .menu-item:hover, .dose:hover, .alert-card:hover {
+    box-shadow: var(--shadow-md);
+    border-color: rgba(18, 184, 176, .3);
+  }
+  .dose.is-done:hover { border-color: rgba(18, 184, 176, .2); box-shadow: none; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: .01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: .01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+
+</style>
+  <script src="https://cdn.jsdelivr.net/npm/html5-qrcode@2.3.8/html5-qrcode.min.js" defer></script>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='20' fill='%23195A5F'/%3E%3Cpath d='M44 16c2 8-1 19-9 24-4 2-9 2-12 0 0-8 4-16 11-20 4-2 7-3 10-4Z' fill='%2312B8B0'/%3E%3Cpath d='M20 48c4-10 10-17 19-22' stroke='%23F3EDE6' stroke-width='3' stroke-linecap='round' fill='none'/%3E%3C/svg%3E">
+</head>
+<body>
+  <div class="ambient" aria-hidden="true">
+    <span class="ambient__glow ambient__glow--a"></span>
+    <span class="ambient__glow ambient__glow--b"></span>
+  </div>
+
+  <div class="app" id="app">
+    <main class="view" id="view" tabindex="-1" aria-live="polite"></main>
+
+    <nav class="tabbar" id="tabbar" aria-label="Основная навигация">
+      <button class="tabbar__item is-active" type="button" data-action="tab" data-tab="today" aria-current="page">
+        <svg class="icon" aria-hidden="true"><use href="#i-sun"></use></svg>
+        <span>Сегодня</span>
+      </button>
+      <button class="tabbar__item" type="button" data-action="tab" data-tab="kit">
+        <svg class="icon" aria-hidden="true"><use href="#i-kit"></use></svg>
+        <span>Аптечка</span>
+      </button>
+      <button class="tabbar__add" type="button" data-action="add-med" aria-label="Добавить лекарство">
+        <svg class="icon" aria-hidden="true"><use href="#i-plus"></use></svg>
+      </button>
+      <button class="tabbar__item" type="button" data-action="tab" data-tab="places">
+        <svg class="icon" aria-hidden="true"><use href="#i-pin"></use></svg>
+        <span>Места</span>
+      </button>
+      <button class="tabbar__item" type="button" data-action="tab" data-tab="more">
+        <svg class="icon" aria-hidden="true"><use href="#i-grid"></use></svg>
+        <span>Ещё</span>
+      </button>
+    </nav>
+  </div>
+
+  <div id="sheet-root" hidden></div>
+
+  <section class="scanner" id="scanner" role="dialog" aria-modal="true" aria-labelledby="scanner-title" hidden>
+    <header class="scanner__head">
+      <div class="brand brand--light">
+        <span class="brand__mark"><svg class="icon" aria-hidden="true"><use href="#i-leaf"></use></svg></span>
+        <span>Ti<em>Med</em></span>
+      </div>
+      <button class="icon-btn icon-btn--dark" type="button" data-action="scan-cancel" aria-label="Закрыть сканер">
+        <svg class="icon" aria-hidden="true"><use href="#i-x"></use></svg>
+      </button>
+    </header>
+
+    <div class="scanner__stage">
+      <div>
+        <p class="scanner__demo">Сканер штрих-кода</p>
+        <h2 class="scanner__title" id="scanner-title">Наведите камеру на упаковку</h2>
+      </div>
+
+      <div class="scanner__frame" id="scanner-frame">
+        <div class="scan__reader" id="reader"></div>
+        <div class="scan__shelf" aria-hidden="true">
+          <span></span><span></span><span></span>
+        </div>
+        <div class="scan__product" aria-hidden="true">
+          <div class="scan__pack">
+            <i></i><b></b>
+            <span class="scan__barcode"></span>
+          </div>
+        </div>
+        <div class="scan__laser" aria-hidden="true"></div>
+        <div class="scan__corners" aria-hidden="true">
+          <i class="tl"></i><i class="tr"></i><i class="bl"></i><i class="br"></i>
+        </div>
+      </div>
+
+      <p class="scanner__status" id="scanner-status" role="status">Запрос доступа к камере…</p>
+    </div>
+
+    <footer class="scanner__foot">
+      <button class="btn btn--primary" type="button" data-action="scan-manual">
+        Ввести вручную
+        <svg class="icon" aria-hidden="true"><use href="#i-edit"></use></svg>
+      </button>
+      <button class="btn btn--dark-ghost" type="button" data-action="scan-cancel">Отмена</button>
+    </footer>
+  </section>
+
+  <section class="auth" id="auth" aria-label="Вход в TiMed" hidden></section>
+  <section class="onboarding" id="onboarding" aria-label="Знакомство с TiMed" hidden></section>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+  <!-- Иконки: собственный SVG-спрайт в стиле Lucide, без внешних зависимостей -->
+  <svg class="sprite" aria-hidden="true" focusable="false">
+    <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></symbol>
+    <symbol id="i-kit" viewBox="0 0 24 24"><path d="M6 7V5a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v2"/><rect x="3" y="7" width="18" height="14" rx="2"/><path d="M12 11v6M9 14h6"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-pin" viewBox="0 0 24 24"><path d="M20 10c0 6-8 12-8 12S4 16 4 10a8 8 0 0 1 16 0Z"/><circle cx="12" cy="10" r="3"/></symbol>
+    <symbol id="i-grid" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></symbol>
+    <symbol id="i-x" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="m20 6-11 11-5-5"/></symbol>
+    <symbol id="i-alert" viewBox="0 0 24 24"><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0Z"/><path d="M12 9v4M12 17h.01"/></symbol>
+    <symbol id="i-chevron-right" viewBox="0 0 24 24"><path d="m9 18 6-6-6-6"/></symbol>
+    <symbol id="i-chevron-left" viewBox="0 0 24 24"><path d="m15 18-6-6 6-6"/></symbol>
+    <symbol id="i-calendar" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></symbol>
+    <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
+    <symbol id="i-camera" viewBox="0 0 24 24"><path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3Z"/><circle cx="12" cy="13" r="3.5"/></symbol>
+    <symbol id="i-scan" viewBox="0 0 24 24"><path d="M3 7V5a2 2 0 0 1 2-2h2M17 3h2a2 2 0 0 1 2 2v2M21 17v2a2 2 0 0 1-2 2h-2M7 21H5a2 2 0 0 1-2-2v-2M3 12h18"/></symbol>
+    <symbol id="i-edit" viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></symbol>
+    <symbol id="i-trash" viewBox="0 0 24 24"><path d="M3 6h18M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6M10 11v6M14 11v6"/></symbol>
+    <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></symbol>
+    <symbol id="i-logout" viewBox="0 0 24 24"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"/></symbol>
+    <symbol id="i-users" viewBox="0 0 24 24"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/></symbol>
+    <symbol id="i-copy" viewBox="0 0 24 24"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></symbol>
+    <symbol id="i-bell" viewBox="0 0 24 24"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9M13.73 21a2 2 0 0 1-3.46 0"/></symbol>
+    <symbol id="i-pill" viewBox="0 0 24 24"><path d="M10.5 20.5 3.5 13.5a5 5 0 0 1 7-7l7 7a5 5 0 0 1-7 7Z"/><path d="M8.5 8.5l7 7"/></symbol>
+    <symbol id="i-bottle" viewBox="0 0 24 24"><path d="M9 2h6v4l2 3v11a2 2 0 0 1-2 2H9a2 2 0 0 1-2-2V9l2-3V2Z"/><path d="M7 12h10M10 6h4"/></symbol>
+    <symbol id="i-kitchen" viewBox="0 0 24 24"><path d="M3 2v7c0 1.1.9 2 2 2h2a2 2 0 0 0 2-2V2M7 2v20M21 15V2a5 5 0 0 0-5 5v6c0 1.1.9 2 2 2h3Zm0 0v7"/></symbol>
+    <symbol id="i-bed" viewBox="0 0 24 24"><path d="M2 4v16M2 8h18a2 2 0 0 1 2 2v10M2 17h20M6 8v9"/></symbol>
+    <symbol id="i-backpack" viewBox="0 0 24 24"><path d="M4 10a4 4 0 0 1 4-4h8a4 4 0 0 1 4 4v10a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2Z"/><path d="M9 6V4a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v2M8 10h8v5H8z"/></symbol>
+    <symbol id="i-fridge" viewBox="0 0 24 24"><path d="M12 2v20M4.93 4.93l14.14 14.14M19.07 4.93 4.93 19.07"/><path d="M8 6l4 4M16 6l-4 4M8 18l4-4M16 18l-4-4"/></symbol>
+    <symbol id="i-box" viewBox="0 0 24 24"><path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/><path d="M3.3 7l8.7 5 8.7-5M12 22V12"/></symbol>
+    <symbol id="i-droplet" viewBox="0 0 24 24"><path d="M12 22a7 7 0 0 0 7-7c0-2-1-3.9-3-5.5S12.5 5 12 2C11.5 5 9.5 7.9 8 9.5S5 13 5 15a7 7 0 0 0 7 7Z"/></symbol>
+    <symbol id="i-graduation" viewBox="0 0 24 24"><path d="M22 10 12 5 2 10l10 5 10-5Z"/><path d="M6 12v5c3 2 9 2 12 0v-5M22 10v6"/></symbol>
+    <symbol id="i-heart" viewBox="0 0 24 24"><path d="M20.8 4.6a5.5 5.5 0 0 0-7.8 0L12 5.7l-1-1.1a5.5 5.5 0 0 0-7.8 7.8l1.1 1.1L12 21l7.7-7.5 1.1-1.1a5.5 5.5 0 0 0 0-7.8Z"/></symbol>
+    <symbol id="i-activity" viewBox="0 0 24 24"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></symbol>
+    <symbol id="i-briefcase" viewBox="0 0 24 24"><rect x="2" y="7" width="20" height="14" rx="2"/><path d="M16 21V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v16"/></symbol>
+    <symbol id="i-alarm" viewBox="0 0 24 24"><circle cx="12" cy="13" r="8"/><path d="M12 9v4l2.5 1.5M5 3 2 6M22 6l-3-3"/></symbol>
+    <symbol id="i-mail" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="m22 7-10 5L2 7"/></symbol>
+    <symbol id="i-lock" viewBox="0 0 24 24"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></symbol>
+    <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></symbol>
+    <symbol id="i-eye-off" viewBox="0 0 24 24"><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c6.5 0 10 8 10 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24M6.61 6.61A18.5 18.5 0 0 0 2 12s3.5 8 10 8a9.12 9.12 0 0 0 5.39-1.61M2 2l20 20"/></symbol>
+    <symbol id="i-arrow-right" viewBox="0 0 24 24"><path d="M5 12h14M12 5l7 7-7 7"/></symbol>
+    <symbol id="i-arrow-left" viewBox="0 0 24 24"><path d="M19 12H5M12 19l-7-7 7-7"/></symbol>
+    <symbol id="i-book" viewBox="0 0 24 24"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2Z"/></symbol>
+    <symbol id="i-share" viewBox="0 0 24 24"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="m8.59 13.51 6.83 3.98M15.41 6.51 8.59 10.49"/></symbol>
+    <symbol id="i-leaf" viewBox="0 0 24 24"><path d="M11 20A7 7 0 0 1 9.8 6.1C15.5 5 17 4.48 19 2c1 2 2 4.18 2 8 0 5.5-4.78 10-10 10Z"/><path d="M2 21c0-3 1.85-5.36 5.08-6C9.5 14.52 12 13 13 12"/></symbol>
+    <symbol id="i-sparkles" viewBox="0 0 24 24"><path d="m12 3 1.9 5.8L20 10.7l-5.9 1.9L12 18.4l-1.9-5.8L4 10.7l6.1-1.9Z"/><path d="M19 15l.7 2.3L22 18l-2.3.7L19 21l-.7-2.3L16 18l2.3-.7Z"/></symbol>
+    <symbol id="i-chevron-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+    <symbol id="i-minus" viewBox="0 0 24 24"><path d="M5 12h14"/></symbol>
+  </svg>
+
+  <script>
+'use strict';
+
+/* ============================================================
+   TiMed MVP — локальный трекер домашней аптечки
+   Все данные хранятся в localStorage. Пароль хешируется
+   учебным (не криптографическим) способом — это демо-версия.
+   ============================================================ */
+
+const STORAGE_KEY = 'timed.mvp.v2';
+const LOW_STOCK = 5;
+const EXPIRY_WINDOW = 60;
+const $ = (selector, root = document) => root.querySelector(selector);
+const $$ = (selector, root = document) => Array.from(root.querySelectorAll(selector));
+const E = (value) => String(value ?? '').replace(/[&<>"']/g, (char) => ({
+  '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+}[char]));
+const ICON = (name, className = '') =>
+  `<svg class="icon ${className}" aria-hidden="true"><use href="#i-${name}"></use></svg>`;
+
+const UNITS = ['таб.', 'капс.', 'мл', 'шт.', 'капли', 'саше'];
+const MONTHS_SHORT = ['янв', 'фев', 'мар', 'апр', 'май', 'июн', 'июл', 'авг', 'сен', 'окт', 'ноя', 'дек'];
+const MONTHS_GENITIVE = ['января', 'февраля', 'марта', 'апреля', 'мая', 'июня', 'июля', 'августа', 'сентября', 'октября', 'ноября', 'декабря'];
+const WEEKDAYS = ['воскресенье', 'понедельник', 'вторник', 'среда', 'четверг', 'пятница', 'суббота'];
+
+const ROLES = [
+  { id: 'student', label: 'Студент', hint: 'Учёба, общежитие, дедлайны', icon: 'graduation' },
+  { id: 'parent', label: 'Родитель', hint: 'Забочусь о близких', icon: 'heart' },
+  { id: 'athlete', label: 'Спортсмен', hint: 'Тренировки и восстановление', icon: 'activity' },
+  { id: 'office', label: 'Офисный сотрудник', hint: 'Работа и ритм города', icon: 'briefcase' }
+];
+
+const GOALS = [
+  { id: 'remember', label: 'Не забывать принимать', hint: 'Расписание и напоминания', icon: 'alarm' },
+  { id: 'expiry', label: 'Следить за сроками', hint: 'Предупреждения заранее', icon: 'calendar' },
+  { id: 'places', label: 'Знать, где что лежит', hint: 'Порядок в каждом месте', icon: 'pin' },
+  { id: 'family', label: 'Вести аптечку семьи', hint: 'Общий доступ и запасы', icon: 'users' }
+];
+
+const PLACE_BLUEPRINTS = [
+  { name: 'Кухня', icon: 'kitchen', tone: 'teal' },
+  { name: 'Спальня', icon: 'bed', tone: 'sand' },
+  { name: 'Вузовский рюкзак', icon: 'backpack', tone: 'coral' },
+  { name: 'Холодильник', icon: 'fridge', tone: 'sky' }
+];
+const PLACE_TONES = ['teal', 'sand', 'coral', 'sky'];
+
+/* ============================================================
+   Utilities
+   ============================================================ */
+function uid() {
+  try {
+    if (window.crypto && typeof window.crypto.randomUUID === 'function') {
+      return window.crypto.randomUUID();
+    }
+  } catch (error) { /* fallthrough */ }
+  return 'id-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 9);
+}
+
+function hashPassword(value) {
+  let hash = 2166136261;
+  const text = String(value);
+  for (let index = 0; index < text.length; index += 1) {
+    hash ^= text.charCodeAt(index);
+    hash = Math.imul(hash, 16777619);
+  }
+  return (hash >>> 0).toString(36);
+}
+
+const pad = (value) => String(value).padStart(2, '0');
+const dateKey = (date = new Date()) =>
+  `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+const monthValue = (date = new Date()) =>
+  `${date.getFullYear()}-${pad(date.getMonth() + 1)}`;
+
+function addDays(date, days) {
+  const next = new Date(date);
+  next.setDate(next.getDate() + days);
+  return next;
+}
+function addMonths(date, months) {
+  const next = new Date(date);
+  next.setMonth(next.getMonth() + months);
+  return next;
+}
+function endOfMonth(month) {
+  if (!month) return '';
+  const [year, monthIndex] = month.split('-').map(Number);
+  if (!year || !monthIndex) return '';
+  const last = new Date(year, monthIndex, 0);
+  return dateKey(last);
+}
+function startOfDay(date = new Date()) {
+  const copy = new Date(date);
+  copy.setHours(0, 0, 0, 0);
+  return copy;
+}
+
+function daysLeft(exp) {
+  if (!exp) return 9999;
+  const parsed = new Date(`${exp}T23:59:59`);
+  if (Number.isNaN(parsed.getTime())) return 9999;
+  return (parsed.getTime() - Date.now()) / 86400000;
+}
+
+function fmtExpiry(exp) {
+  if (!exp) return 'без срока';
+  const parsed = new Date(`${exp}T12:00:00`);
+  if (Number.isNaN(parsed.getTime())) return 'без срока';
+  return `${MONTHS_SHORT[parsed.getMonth()]} ${parsed.getFullYear()}`;
+}
+
+function fmtShortDate(iso) {
+  const parsed = new Date(`${iso}T12:00:00`);
+  if (Number.isNaN(parsed.getTime())) return iso;
+  const now = new Date();
+  const base = `${parsed.getDate()} ${MONTHS_SHORT[parsed.getMonth()]}`;
+  return parsed.getFullYear() === now.getFullYear() ? base : `${base} ${parsed.getFullYear()}`;
+}
+
+function todayLabel() {
+  const date = new Date();
+  const weekday = WEEKDAYS[date.getDay()];
+  return `${weekday.charAt(0).toUpperCase()}${weekday.slice(1)}, ${date.getDate()} ${MONTHS_GENITIVE[date.getMonth()]}`;
+}
+
+function greeting() {
+  const hour = new Date().getHours();
+  if (hour < 5) return 'Доброй ночи';
+  if (hour < 12) return 'Доброе утро';
+  if (hour < 18) return 'Добрый день';
+  return 'Добрый вечер';
+}
+
+function plural(count, one, few, many) {
+  const value = Math.abs(Number(count)) % 100;
+  const last = value % 10;
+  if (value > 10 && value < 20) return many;
+  if (last === 1) return one;
+  if (last >= 2 && last <= 4) return few;
+  return many;
+}
+
+function lostDaysText(exp) {
+  const left = Math.floor(daysLeft(exp));
+  if (left < 0) {
+    const days = Math.abs(left);
+    return `просрочен ${days} ${plural(days, 'день', 'дня', 'дней')} назад`;
+  }
+  if (left === 0) return 'истекает сегодня';
+  return `осталось ${left} ${plural(left, 'день', 'дня', 'дней')}`;
+}
+
+function firstName(name) {
+  const clean = String(name || '').trim();
+  return clean ? clean.split(/\s+/)[0] : 'друг';
+}
+function initials(name) {
+  const words = String(name || '').trim().split(/\s+/).filter(Boolean);
+  if (!words.length) return 'T';
+  return words.slice(0, 2).map((word) => word.charAt(0).toUpperCase()).join('');
+}
+
+const roleById = (id) => ROLES.find((role) => role.id === id) || null;
+const goalById = (id) => GOALS.find((goal) => goal.id === id) || null;
+
+function inferPlaceIcon(name) {
+  const value = String(name).toLowerCase();
+  if (/холод|фридж|мороз|морозил/.test(value)) return 'fridge';
+  if (/рюкзак|сумк|портфел/.test(value)) return 'backpack';
+  if (/кухн|стол|шкаф/.test(value)) return 'kitchen';
+  if (/спал|кроват|тумбоч/.test(value)) return 'bed';
+  if (/ванн|душ/.test(value)) return 'droplet';
+  if (/машин|авто/.test(value)) return 'box';
+  return 'box';
+}
+
+/* ============================================================
+   Storage / data model
+   ============================================================ */
+let state = loadState();
+let currentTab = 'today';
+let kitFilter = 'all';
+let kitQuery = '';
+let authMode = 'login';
+let onboarding = null;
+let sheetHideTimer = null;
+let lastFocusedElement = null;
+let toastTimer = null;
+let html5Qr = null;
+let scannerSession = 0;
+let scanHandled = false;
+let editingMedId = null;
+let pendingPlaceId = null;
+
+function freshState() {
+  return { version: 2, session: null, users: [] };
+}
+
+function makePlaces() {
+  return PLACE_BLUEPRINTS.map((place) => ({ ...place, id: uid() }));
+}
+
+function normalizeUser(raw) {
+  const user = raw && typeof raw === 'object' ? raw : {};
+  user.id = user.id || uid();
+  user.name = String(user.name || 'Пользователь');
+  user.email = String(user.email || '');
+  user.pass = String(user.pass || '');
+  user.guest = Boolean(user.guest);
+  user.role = roleById(user.role) ? user.role : null;
+  user.goal = goalById(user.goal) ? user.goal : null;
+  user.onboarded = Boolean(user.onboarded) || Boolean(user.role && user.goal);
+  user.createdAt = user.createdAt || new Date().toISOString();
+
+  if (!Array.isArray(user.places) || !user.places.length) {
+    user.places = makePlaces();
+  } else {
+    user.places = user.places.map((place, index) => {
+      if (typeof place === 'string') {
+        return {
+          id: uid(),
+          name: place,
+          icon: inferPlaceIcon(place),
+          tone: PLACE_TONES[index % PLACE_TONES.length]
+        };
+      }
+      return {
+        id: place.id || uid(),
+        name: String(place.name || 'Место'),
+        icon: place.icon || inferPlaceIcon(place.name),
+        tone: place.tone || PLACE_TONES[index % PLACE_TONES.length]
+      };
+    });
+  }
+
+  const placeById = (id, name) =>
+    user.places.find((place) => place.id === id) ||
+    user.places.find((place) => place.name === name) ||
+    user.places[0];
+
+  user.meds = Array.isArray(user.meds) ? user.meds.map((rawMed) => {
+    const place = placeById(rawMed.placeId, rawMed.place);
+    return {
+      id: rawMed.id || uid(),
+      name: String(rawMed.name || 'Лекарство'),
+      qty: Math.max(0, Number(rawMed.qty) || 0),
+      unit: UNITS.includes(rawMed.unit) ? rawMed.unit : (rawMed.unit || 'шт.'),
+      exp: rawMed.exp || endOfMonth(monthValue(addMonths(new Date(), 12))),
+      placeId: place ? place.id : '',
+      addedAt: rawMed.addedAt || new Date().toISOString()
+    };
+  }) : [];
+  const medIds = new Set(user.meds.map((med) => med.id));
+  const placeIds = new Set(user.places.map((place) => place.id));
+  user.meds.forEach((med) => {
+    if (!placeIds.has(med.placeId)) med.placeId = user.places[0]?.id || '';
+  });
+
+  user.reminders = Array.isArray(user.reminders) ? user.reminders
+    .map((reminder) => ({
+      id: reminder.id || uid(),
+      medId: reminder.medId || reminder.med || '',
+      time: /^\d{2}:\d{2}$/.test(reminder.time) ? reminder.time : '08:00',
+      dose: Math.max(1, Number(reminder.dose) || 1)
+    }))
+    .filter((reminder) => medIds.has(reminder.medId)) : [];
+
+  user.purchases = Array.isArray(user.purchases) ? user.purchases
+    .filter((entry) => entry && entry.date)
+    .map((entry) => ({
+      id: entry.id || uid(),
+      date: entry.date,
+      at: entry.at || new Date().toISOString(),
+      medId: entry.medId || '',
+      name: String(entry.name || 'Лекарство'),
+      qty: Math.max(0, Number(entry.qty) || 0),
+      unit: entry.unit || 'шт.',
+      kind: entry.kind || 'purchase'
+    })) : [];
+
+  user.intakes = Array.isArray(user.intakes) ? user.intakes
+    .filter((entry) => entry && entry.remId && entry.date)
+    .map((entry) => ({
+      id: entry.id || uid(),
+      remId: entry.remId,
+      medId: entry.medId || '',
+      date: entry.date,
+      time: entry.time || '08:00',
+      qty: Math.max(1, Number(entry.qty) || 1),
+      at: entry.at || new Date().toISOString()
+    })) : [];
+
+  const cutoff = dateKey(addDays(new Date(), -120));
+  user.intakes = user.intakes.filter((entry) => entry.date >= cutoff);
+  user.settings = user.settings && typeof user.settings === 'object' ? user.settings : {};
+  return user;
+}
+
+function loadState() {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (!raw) return freshState();
+    const parsed = JSON.parse(raw);
+    if (!parsed || !Array.isArray(parsed.users)) return freshState();
+    parsed.users = parsed.users.map(normalizeUser);
+    parsed.session = parsed.session && parsed.users.some((user) => user.id === parsed.session)
+      ? parsed.session
+      : null;
+    return { version: 2, session: parsed.session, users: parsed.users };
+  } catch (error) {
+    console.warn('TiMed: не удалось прочитать данные', error);
+    return freshState();
+  }
+}
+
+function save() {
+  try {
+    const current = me();
+    if (current) {
+      const cutoff = dateKey(addDays(new Date(), -120));
+      current.intakes = current.intakes.filter((entry) => entry.date >= cutoff);
+    }
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+  } catch (error) {
+    console.warn('TiMed: не удалось сохранить данные', error);
+    toast('Не удалось сохранить данные на устройстве');
+  }
+}
+
+function me() {
+  return state.users.find((user) => user.id === state.session) || null;
+}
+
+function findUserByEmail(email) {
+  const target = String(email).trim().toLowerCase();
+  return state.users.find((user) => user.email.toLowerCase() === target) || null;
+}
+
+function createUser({ name, email, password, guest = false }) {
+  const user = normalizeUser({
+    id: uid(),
+    name: name || (guest ? 'Гость' : 'Пользователь'),
+    email: email || `guest-${uid().slice(0, 6)}@timed.local`,
+    pass: hashPassword(password || uid()),
+    guest,
+    role: null,
+    goal: null,
+    onboarded: false,
+    createdAt: new Date().toISOString(),
+    meds: [],
+    reminders: [],
+    places: makePlaces(),
+    purchases: [],
+    intakes: []
+  });
+  state.users.push(user);
+  return user;
+}
+
+/* ============================================================
+   Derived medicine data
+   ============================================================ */
+function placeOf(user, med) {
+  return user.places.find((place) => place.id === med.placeId) || user.places[0] || null;
+}
+
+function statusOf(med) {
+  const left = daysLeft(med.exp);
+  if (left < 0) return { key: 'expired', label: 'Просрочен', tag: 'expired', left };
+  if (left <= EXPIRY_WINDOW) return { key: 'soon', label: 'Истекает', tag: 'soon', left };
+  if (med.qty <= LOW_STOCK) return { key: 'low', label: 'Мало', tag: 'low', left };
+  return { key: 'ok', label: 'В наличии', tag: 'ok', left };
+}
+
+function expiringMeds(user) {
+  return user.meds.filter((med) => daysLeft(med.exp) <= EXPIRY_WINDOW);
+}
+
+function lowStockMeds(user) {
+  return user.meds.filter((med) => med.qty <= LOW_STOCK);
+}
+
+function sortMeds(meds) {
+  const priority = { expired: 0, soon: 1, low: 2, ok: 3 };
+  return meds.slice().sort((a, b) => {
+    const sa = priority[statusOf(a).key];
+    const sb = priority[statusOf(b).key];
+    if (sa !== sb) return sa - sb;
+    if (a.name.localeCompare(b.name, 'ru')) return a.name.localeCompare(b.name, 'ru');
+    return 0;
+  });
+}
+
+function sortedReminders(user) {
+  return user.reminders.slice().sort((a, b) => a.time.localeCompare(b.time));
+}
+
+function isTaken(user, reminderId, day = dateKey()) {
+  return user.intakes.some((entry) => entry.remId === reminderId && entry.date === day);
+}
+
+function takenToday(user) {
+  const day = dateKey();
+  const reminders = new Set(user.reminders.map((reminder) => reminder.id));
+  return user.intakes.filter((entry) => entry.date === day && reminders.has(entry.remId));
+}
+
+function logPurchase(user, med, qty, kind) {
+  if (!med || !qty) return;
+  const day = dateKey();
+  const last = user.purchases[user.purchases.length - 1];
+  if (last && last.medId === med.id && last.kind === kind && last.date === day) {
+    last.qty += qty;
+    last.at = new Date().toISOString();
+    return;
+  }
+  user.purchases.push({
+    id: uid(),
+    date: day,
+    at: new Date().toISOString(),
+    medId: med.id,
+    name: med.name,
+    qty,
+    unit: med.unit,
+    kind
+  });
+}
+
+function seedDemo(user) {
+  if (!user || user.meds.length) return false;
+  if (!user.places.length) user.places = makePlaces();
+  const findPlace = (name) =>
+    user.places.find((place) => place.name === name) ||
+    user.places.find((place) => place.name.toLowerCase().includes(name.toLowerCase())) ||
+    user.places[0];
+  const kitchen = findPlace('Кухня');
+  const bedroom = findPlace('Спальня');
+  const backpack = findPlace('Вузовский рюкзак');
+  const fridge = findPlace('Холодильник');
+
+  const demo = [
+    { name: 'Парацетамол 500 мг', qty: 20, unit: 'таб.', exp: addDays(new Date(), 34), place: kitchen, buy: 3 },
+    { name: 'Ибупрофен 200 мг', qty: 4, unit: 'таб.', exp: addDays(new Date(), 260), place: bedroom, buy: 9 },
+    { name: 'Но-шпа', qty: 12, unit: 'таб.', exp: addDays(new Date(), -23), place: backpack, buy: 21 },
+    { name: 'Цитрамон', qty: 10, unit: 'таб.', exp: addDays(new Date(), 47), place: kitchen, buy: 14 },
+    { name: 'Спрей для носа', qty: 15, unit: 'мл', exp: addDays(new Date(), 56), place: fridge, buy: 6 },
+    { name: 'Пластыри водостойкие', qty: 6, unit: 'шт.', exp: addDays(new Date(), 700), place: backpack, buy: 30 },
+    { name: 'Активированный уголь', qty: 10, unit: 'таб.', exp: addDays(new Date(), 420), place: kitchen, buy: 40 },
+    { name: 'Витамин D3', qty: 30, unit: 'капс.', exp: addDays(new Date(), 520), place: kitchen, buy: 12 }
+  ];
+
+  demo.forEach((item) => {
+    const med = {
+      id: uid(),
+      name: item.name,
+      qty: item.qty,
+      unit: item.unit,
+      exp: dateKey(item.exp),
+      placeId: item.place ? item.place.id : '',
+      addedAt: addDays(new Date(), -item.buy).toISOString()
+    };
+    user.meds.push(med);
+    user.purchases.push({
+      id: uid(),
+      date: dateKey(addDays(new Date(), -item.buy)),
+      at: addDays(new Date(), -item.buy).toISOString(),
+      medId: med.id,
+      name: med.name,
+      qty: med.qty,
+      unit: med.unit,
+      kind: 'purchase'
+    });
+  });
+
+  const paracetamol = user.meds.find((med) => med.name.startsWith('Парацетамол'));
+  const ibuprofen = user.meds.find((med) => med.name.startsWith('Ибупрофен'));
+  const vitamin = user.meds.find((med) => med.name.startsWith('Витамин D3'));
+
+  const reminders = [
+    { med: paracetamol, time: '08:00' },
+    { med: paracetamol, time: '20:00' },
+    { med: vitamin, time: '09:00' },
+    { med: ibuprofen, time: '13:00' }
+  ].filter((item) => item.med);
+
+  reminders.forEach((item) => {
+    user.reminders.push({
+      id: uid(),
+      medId: item.med.id,
+      time: item.time,
+      dose: 1
+    });
+  });
+
+  const vitaminReminder = user.reminders.find((reminder) => reminder.medId === vitamin?.id);
+  if (vitaminReminder) {
+    user.intakes.push({
+      id: uid(),
+      remId: vitaminReminder.id,
+      medId: vitamin.id,
+      date: dateKey(),
+      time: '09:00',
+      qty: 1,
+      at: new Date().toISOString()
+    });
+    vitamin.qty = Math.max(0, vitamin.qty - 1);
+  }
+  return true;
+}
+
+/* ============================================================
+   Toast + bottom sheets
+   ============================================================ */
+function toast(message) {
+  const node = $('#toast');
+  if (!node) return;
+  node.textContent = message;
+  node.classList.add('is-visible');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => node.classList.remove('is-visible'), 2400);
+}
+
+function sheetHead(title, subtitle = '') {
+  return `<div class="sheet__head">
+    <div>
+      <h2>${E(title)}</h2>
+      ${subtitle ? `<p>${subtitle}</p>` : ''}
+    </div>
+    <button class="sheet__close" type="button" data-action="close-sheet" aria-label="Закрыть">
+      ${ICON('x')}
+    </button>
+  </div>`;
+}
+
+function openSheet(bodyHtml) {
+  const root = $('#sheet-root');
+  if (!root) return;
+  lastFocusedElement = document.activeElement;
+  clearTimeout(sheetHideTimer);
+
+  if (!root.querySelector('.sheet')) {
+    root.innerHTML = `<div class="sheet" role="presentation">
+      <div class="sheet__backdrop" data-action="close-sheet"></div>
+      <section class="sheet__panel" role="dialog" aria-modal="true" aria-label="Диалог">
+        <div class="sheet__handle"></div>
+        <div class="sheet__body">${bodyHtml}</div>
+      </section>
+    </div>`;
+    root.hidden = false;
+    requestAnimationFrame(() => {
+      requestAnimationFrame(() => {
+        const sheet = root.querySelector('.sheet');
+        if (sheet) sheet.classList.add('is-open');
+      });
+    });
+  } else {
+    const body = root.querySelector('.sheet__body');
+    const panel = root.querySelector('.sheet__panel');
+    if (body) body.innerHTML = bodyHtml;
+    if (panel) panel.scrollTop = 0;
+  }
+
+  setTimeout(() => {
+    const focusTarget = root.querySelector('input:not([type="hidden"]), select, textarea');
+    if (focusTarget) focusTarget.focus({ preventScroll: true });
+  }, 90);
+}
+
+function closeSheet(restoreFocus = true) {
+  const root = $('#sheet-root');
+  const sheet = root ? root.querySelector('.sheet') : null;
+  if (!root || !sheet) return;
+  sheet.classList.remove('is-open');
+  clearTimeout(sheetHideTimer);
+  sheetHideTimer = setTimeout(() => {
+    root.hidden = true;
+    root.innerHTML = '';
+    if (restoreFocus && lastFocusedElement && typeof lastFocusedElement.focus === 'function') {
+      lastFocusedElement.focus({ preventScroll: true });
+    }
+  }, 270);
+}
+
+/* ============================================================
+   Views
+   ============================================================ */
+function medIcon(med) {
+  const name = String(med.name).toLowerCase();
+  if (/спрей|капл|сироп|раствор|микстур/.test(name)) return 'bottle';
+  if (/пластыр|бинт|ват|шприц|маск/.test(name)) return 'box';
+  return 'pill';
+}
+
+function tagFor(med) {
+  const status = statusOf(med);
+  return `<span class="tag tag--${status.tag}">${status.label}</span>`;
+}
+
+function updateTabbar() {
+  $$('.tabbar__item').forEach((button) => {
+    const isActive = button.dataset.tab === currentTab;
+    button.classList.toggle('is-active', isActive);
+    if (isActive) button.setAttribute('aria-current', 'page');
+    else button.removeAttribute('aria-current');
+  });
+}
+
+function setTab(tab) {
+  if (!['today', 'kit', 'places', 'more'].includes(tab)) return;
+  currentTab = tab;
+  renderView();
+}
+
+function renderView() {
+  const view = $('#view');
+  const user = me();
+  if (!view || !user) return;
+
+  if (currentTab === 'kit') view.innerHTML = renderKit(user);
+  else if (currentTab === 'places') view.innerHTML = renderPlaces(user);
+  else if (currentTab === 'more') view.innerHTML = renderMore(user);
+  else view.innerHTML = renderToday(user);
+
+  view.scrollTop = 0;
+  view.classList.remove('is-entering');
+  void view.offsetWidth;
+  view.classList.add('is-entering');
+  updateTabbar();
+}
+
+/* ------------------------- Today ------------------------- */
+function renderToday(user) {
+  const total = user.reminders.length;
+  const taken = takenToday(user).length;
+  const percent = total ? Math.round((taken / total) * 100) : 0;
+  const circumference = 219.91;
+  const offset = circumference * (1 - (total ? taken / total : 0));
+  const expiring = expiringMeds(user);
+  const remindersWithMeds = sortedReminders(user)
+    .map((reminder) => ({ reminder, med: user.meds.find((med) => med.id === reminder.medId) }))
+    .filter((item) => item.med);
+
+  let subtitle = 'Добавьте первый приём — и прогресс появится здесь.';
+  if (total && taken >= total) subtitle = 'Все приёмы на сегодня выполнены. Отличный ритм.';
+  else if (total) subtitle = `Осталось ${total - taken} из ${total}. Вы уже на верном пути.`;
+  else if (!user.meds.length) subtitle = 'Начните с одной упаковки — остальное TiMed подскажет.';
+
+  const alertNames = expiring.slice(0, 2).map((med) => med.name).join(', ');
+  const moreExpiring = Math.max(0, expiring.length - 2);
+
+  const nowMinutes = new Date().getHours() * 60 + new Date().getMinutes();
+  const pending = remindersWithMeds.filter(({ reminder }) => !isTaken(user, reminder.id));
+  const nextReminder = pending.find(({ reminder }) => {
+    const [hours, minutes] = reminder.time.split(':').map(Number);
+    return hours * 60 + minutes >= nowMinutes;
+  }) || pending[0] || null;
+
+  return `
+    <header class="hero">
+      <div class="hero__top">
+        <div class="brand brand--light">
+          <span class="brand__mark">${ICON('leaf')}</span>
+          <span>Ti<em>Med</em></span>
+        </div>
+        <span class="hero__date">${E(todayLabel())}</span>
+        <button class="avatar" type="button" data-action="tab" data-tab="more" aria-label="Открыть профиль">
+          ${E(initials(user.name))}
+        </button>
+      </div>
+
+      <div class="hero__body">
+        <div>
+          <p class="hero__eyebrow">${E(greeting())}</p>
+          <h1>${E(firstName(user.name))}, как вы?</h1>
+          <p class="hero__sub">${E(subtitle)}</p>
+        </div>
+        <div class="ring" role="img" aria-label="Принято ${taken} из ${total} приёмов сегодня">
+          <svg viewBox="0 0 86 86" aria-hidden="true">
+            <circle class="ring__track" cx="43" cy="43" r="35" fill="none" stroke-width="7"></circle>
+            <circle class="ring__bar" cx="43" cy="43" r="35" fill="none" stroke-width="7"
+              transform="rotate(-90 43 43)" style="--circ:${circumference};--offset:${offset.toFixed(2)}"></circle>
+          </svg>
+          <div class="ring__center">
+            <span class="ring__value">${total ? percent + '%' : '—'}</span>
+            <span class="ring__label">${total ? `${taken} из ${total}` : 'нет приёмов'}</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="hero__stats">
+        <div class="hero__stat"><b>${user.meds.length}</b><span>в аптечке</span></div>
+        <div class="hero__stat"><b>${expiring.length}</b><span>${plural(expiring.length, 'истекает', 'истекают', 'истекают')}</span></div>
+        <div class="hero__stat"><b>${user.places.length}</b><span>${plural(user.places.length, 'место', 'места', 'мест')}</span></div>
+      </div>
+    </header>
+
+    ${expiring.length ? `
+      <button class="alert-card in" type="button" data-action="go-kit" data-filter="soon" style="--i:0">
+        <span class="alert-card__icon">${ICON('alert')}</span>
+        <span class="alert-card__body">
+          <b>${expiring.length} ${plural(expiring.length, 'лекарство', 'лекарства', 'лекарств')} ${expiring.length === 1 ? 'требует' : 'требуют'} внимания</b>
+          <small>${E(alertNames)}${moreExpiring ? ` и ещё ${moreExpiring}` : ''} · срок истекает в ближайшие 60 дней</small>
+        </span>
+        ${ICON('chevron-right')}
+      </button>
+    ` : ''}
+
+    <section class="section">
+      <div class="section__head">
+        <h2>Расписание на сегодня</h2>
+        ${user.reminders.length ? `<button class="section__link" type="button" data-action="open-reminder-sheet">+ Приём</button>` : ''}
+      </div>
+
+      ${remindersWithMeds.length ? `
+        <div class="doses">
+          ${remindersWithMeds.map(({ reminder, med }, index) => {
+            const done = isTaken(user, reminder.id);
+            const isNext = nextReminder && nextReminder.reminder.id === reminder.id && !done;
+            const place = placeOf(user, med);
+            const empty = med.qty <= 0;
+            const flag = done ? 'принято' : (isNext ? 'следующий' : '');
+            return `
+              <button class="dose in${done ? ' is-done' : ''}${isNext ? ' is-next' : ''}${empty && !done ? ' is-empty' : ''}"
+                type="button" data-action="take" data-id="${E(reminder.id)}"
+                aria-pressed="${done}" style="--i:${index + 1}">
+                <span class="dose__time">${E(reminder.time)}${flag ? `<span class="dose__flag">${flag}</span>` : ''}</span>
+                <span class="dose__body">
+                  <span class="dose__title"><span>${E(med.name)}</span></span>
+                  <span class="dose__meta">${empty && !done ? 'Запас закончился' : `${reminder.dose} ${E(med.unit)}`} · ${E(place ? place.name : 'Без места')}</span>
+                </span>
+                <span class="dose__check">${ICON('check')}</span>
+              </button>
+            `;
+          }).join('')}
+        </div>
+      ` : `
+        <div class="schedule-empty in" style="--i:1">
+          <span class="schedule-empty__icon">${ICON(user.meds.length ? 'clock' : 'leaf')}</span>
+          <div><b>${user.meds.length ? 'Расписание пока пустое' : 'Начнём с первой упаковки'}</b>
+          <p>${user.meds.length ? 'Добавьте время приёма — и лекарство появится здесь.' : 'Добавьте лекарство вручную или отсканируйте упаковку.'}</p></div>
+          ${user.meds.length
+            ? `<button class="btn btn--ghost btn--sm" type="button" data-action="open-reminder-sheet">Добавить приём</button>`
+            : `<button class="btn btn--primary btn--sm" type="button" data-action="add-med">Добавить лекарство</button>
+               <button class="btn btn--ghost btn--sm" type="button" data-action="seed-demo">Загрузить примеры</button>`}
+        </div>
+      `}
+    </section>
+
+    <section class="section">
+      <div class="section__head">
+        <h2>Порядок в аптечке</h2>
+        <button class="section__link" type="button" data-action="tab" data-tab="places">Все места ${ICON('chevron-right')}</button>
+      </div>
+      <div class="places-mini">
+        ${user.places.slice(0, 3).map((place, index) => {
+          const count = user.meds.filter((med) => med.placeId === place.id).length;
+          return `<button class="places-mini__item in" type="button" data-action="open-place" data-id="${E(place.id)}" style="--i:${index + 1}">
+            <span class="places-mini__icon">${ICON(place.icon)}</span>
+            <span><b>${E(place.name)}</b><small>${count ? `${count} ${plural(count, 'препарат', 'препарата', 'препаратов')}` : 'пока пусто'}</small></span>
+          </button>`;
+        }).join('')}
+      </div>
+    </section>
+  `;
+}
+
+/* ------------------------- Kit ------------------------- */
+function renderKit(user) {
+  if (!user.meds.length) {
+    return `
+      <header class="page-head">
+        <div class="page-head__row">
+          <div>
+            <p class="page-head__eyebrow">Коллекция</p>
+            <h1>Аптечка</h1>
+            <p class="page-head__sub">Все лекарства, сроки и остатки</p>
+          </div>
+          <button class="icon-btn" type="button" data-action="add-med" aria-label="Добавить лекарство">${ICON('plus')}</button>
+        </div>
+      </header>
+      <div class="empty in">
+        <span class="empty__leaf">${ICON('leaf')}</span>
+        <h3>Аптечка пока пустая</h3>
+        <p>Добавьте первое лекарство или загрузите примеры — так проще познакомиться с TiMed.</p>
+        <button class="btn btn--primary" type="button" data-action="add-med">Добавить лекарство</button>
+        <button class="btn btn--ghost" type="button" data-action="seed-demo">Загрузить примеры</button>
+      </div>
+    `;
+  }
+
+  const counts = {
+    all: user.meds.length,
+    soon: expiringMeds(user).length,
+    low: lowStockMeds(user).length
+  };
+  const visibleCount = filteredMeds(user).length;
+  const filterMeta = {
+    all: ['Все', 'Все препараты'],
+    soon: ['Истекает', 'С истекающим сроком'],
+    low: ['Мало', 'Заканчиваются']
+  };
+  const activeMeta = filterMeta[kitFilter] || filterMeta.all;
+
+  return `
+    <header class="page-head">
+      <div class="page-head__row">
+        <div>
+          <p class="page-head__eyebrow">Коллекция</p>
+          <h1>Аптечка</h1>
+          <p class="page-head__sub"><strong>${user.meds.length}</strong> ${plural(user.meds.length, 'препарат', 'препарата', 'препаратов')} · ${expiringMeds(user).length} ${plural(expiringMeds(user).length, 'истекает', 'истекают', 'истекают')}</p>
+        </div>
+        <button class="icon-btn" type="button" data-action="add-med" aria-label="Добавить лекарство">${ICON('plus')}</button>
+      </div>
+    </header>
+
+    <div class="search-wrap">
+      ${ICON('search')}
+      <input class="search" id="kit-search" type="search" placeholder="Найти лекарство" value="${E(kitQuery)}"
+        autocomplete="off" aria-label="Поиск по названию лекарства">
+      <button class="search-clear" type="button" data-action="clear-search" aria-label="Очистить поиск" ${kitQuery ? '' : 'hidden'}>
+        ${ICON('x')}
+      </button>
+    </div>
+
+    <div class="filters" role="group" aria-label="Фильтр лекарств">
+      ${['all', 'soon', 'low'].map((key) => `
+        <button class="chip${key === 'soon' ? ' chip--soon' : (key === 'low' ? ' chip--low' : '')}${kitFilter === key ? ' is-active' : ''}"
+          type="button" data-action="filter" data-filter="${key}" aria-pressed="${kitFilter === key}">
+          ${filterMeta[key][0]} <span class="chip__count">${counts[key]}</span>
+        </button>
+      `).join('')}
+    </div>
+
+    <div class="kit-meta">
+      <span>${E(activeMeta[1])}</span>
+      <span class="mono" id="kit-count-label">${visibleCount} шт.</span>
+    </div>
+
+    <div class="med-list" id="kit-list">${renderKitList(user)}</div>
+  `;
+}
+
+function filteredMeds(user) {
+  const query = kitQuery.trim().toLowerCase();
+  let meds = user.meds.slice();
+  if (query) meds = meds.filter((med) => med.name.toLowerCase().includes(query));
+  if (kitFilter === 'soon') meds = meds.filter((med) => daysLeft(med.exp) <= EXPIRY_WINDOW);
+  if (kitFilter === 'low') meds = meds.filter((med) => med.qty <= LOW_STOCK);
+  return sortMeds(meds);
+}
+
+function renderKitList(user) {
+  const query = kitQuery.trim().toLowerCase();
+  const meds = filteredMeds(user);
+
+  const label = $('#kit-count-label');
+  if (label) label.textContent = `${meds.length} шт.`;
+
+  if (!meds.length) {
+    return `<div class="search-empty">
+      <b>${query ? 'Ничего не нашли' : 'Здесь пока пусто'}</b>
+      ${query ? `По запросу «${E(kitQuery.trim())}» лекарств нет.` : 'В этой категории лекарств нет.'}
+      <button class="btn btn--ghost btn--sm" type="button" data-action="reset-filters" style="margin:14px auto 0">Показать все</button>
+    </div>`;
+  }
+
+  return meds.map((med, index) => {
+    const status = statusOf(med);
+    const place = placeOf(user, med);
+    const stock = med.qty <= 0 ? 0 : Math.max(7, Math.min(100, (med.qty / 30) * 100));
+    return `
+      <article class="med-card in${status.key === 'low' ? ' is-low' : ''}${status.key === 'expired' ? ' is-expired' : ''}"
+        role="button" tabindex="0" data-action="open-med" data-id="${E(med.id)}" style="--i:${index}"
+        aria-label="${E(med.name)} — открыть карточку">
+        <span class="med-card__icon">${ICON(medIcon(med))}</span>
+        <div class="med-card__main">
+          <div class="med-card__top">
+            <h3>${E(med.name)}</h3>
+            ${tagFor(med)}
+          </div>
+          <div class="med-card__meta">
+            <span>${ICON('pill')}${med.qty} ${E(med.unit)}</span>
+            <span>${ICON('calendar')}до ${E(fmtExpiry(med.exp))}</span>
+          </div>
+          <div class="med-card__foot">
+            <span class="med-card__place">${ICON('pin')}${E(place ? place.name : 'Без места')}</span>
+            <span class="stock" aria-hidden="true"><span style="width:${stock}%"></span></span>
+          </div>
+        </div>
+      </article>
+    `;
+  }).join('');
+}
+
+/* ------------------------- Places ------------------------- */
+function renderPlaces(user) {
+  return `
+    <header class="page-head">
+      <div class="page-head__row">
+        <div>
+          <p class="page-head__eyebrow">География</p>
+          <h1>Места хранения</h1>
+          <p class="page-head__sub">${user.places.length} ${plural(user.places.length, 'место', 'места', 'мест')} · ${user.meds.length} ${plural(user.meds.length, 'препарат', 'препарата', 'препаратов')}</p>
+        </div>
+        <button class="icon-btn" type="button" data-action="add-place" aria-label="Добавить место">${ICON('plus')}</button>
+      </div>
+    </header>
+
+    <div class="places-grid">
+      ${user.places.map((place, index) => {
+        const count = user.meds.filter((med) => med.placeId === place.id).length;
+        const first = user.meds.find((med) => med.placeId === place.id);
+        const caption = count ? `${first ? first.name : ''}${count > 1 ? ` +${count - 1}` : ''}` : 'Пока пусто';
+        return `
+          <article class="place-card in" role="button" tabindex="0" data-tone="${E(place.tone)}"
+            data-action="open-place" data-id="${E(place.id)}" style="--i:${index}"
+            aria-label="${E(place.name)} — открыть место хранения">
+            <span class="place-card__icon">${ICON(place.icon)}</span>
+            <h3>${E(place.name)}</h3>
+            <p>${count} ${plural(count, 'препарат', 'препарата', 'препаратов')}</p>
+            <p class="place-card__names">${E(caption)}</p>
+          </article>
+        `;
+      }).join('')}
+      <button class="place-card place-card--add in" type="button" data-action="add-place" style="--i:${user.places.length}">
+        <span class="place-card__icon">${ICON('plus')}</span>
+        <span class="place-card__body"><b>Новое место</b><small>Добавить полку или сумку</small></span>
+      </button>
+    </div>
+  `;
+}
+
+/* ------------------------- More ------------------------- */
+function renderMore(user) {
+  const role = roleById(user.role);
+  const goal = goalById(user.goal);
+  const taken = takenToday(user).length;
+  const total = user.reminders.length;
+  const expiring = expiringMeds(user).length;
+
+  return `
+    <header class="page-head">
+      <div class="page-head__row">
+        <div>
+          <p class="page-head__eyebrow">Ещё</p>
+          <h1>Профиль</h1>
+          <p class="page-head__sub">Настройки, журнал и доступ для семьи</p>
+        </div>
+        <button class="icon-btn" type="button" data-action="edit-profile" aria-label="Изменить ответы опроса">${ICON('edit')}</button>
+      </div>
+    </header>
+
+    <section class="profile-card in">
+      <div class="profile-top">
+        <span class="avatar-lg">${E(initials(user.name))}</span>
+        <div>
+          <h1>${E(user.name)}</h1>
+          <p class="profile-card__mail">${user.guest ? 'Гостевой режим · данные только на устройстве' : E(user.email)}</p>
+          <span class="profile-badge">${user.guest ? 'Гостевой профиль' : 'Аккаунт TiMed'}</span>
+        </div>
+      </div>
+      <div class="answers">
+        <div class="answer">
+          <span>Кто вы</span>
+          <b>${E(role ? role.label : 'Не выбран')}</b>
+        </div>
+        <div class="answer">
+          <span>Главная цель</span>
+          <b>${E(goal ? goal.label : 'Не выбрана')}</b>
+        </div>
+      </div>
+      <button class="link-btn answers__edit" type="button" data-action="edit-profile">
+        Изменить ответы ${ICON('chevron-right')}
+      </button>
+    </section>
+
+    <div class="stats-row">
+      <div class="stat-card"><b>${user.meds.length}</b><span>препаратов</span></div>
+      <div class="stat-card"><b>${expiring}</b><span>истекает</span></div>
+      <div class="stat-card"><b>${taken}/${total}</b><span>приёмов сегодня</span></div>
+    </div>
+
+    <div class="menu">
+      <p class="menu__label">Данные и доступ</p>
+      <button class="menu-item" type="button" data-action="open-journal">
+        <span class="menu-item__icon">${ICON('book')}</span>
+        <span class="menu-item__body"><b>Журнал покупок</b><small>Покупки и пополнения запасов</small></span>
+        ${ICON('chevron-right')}
+      </button>
+      <button class="menu-item menu-item--accent" type="button" data-action="open-family">
+        <span class="menu-item__icon">${ICON('share')}</span>
+        <span class="menu-item__body"><b>Семейный доступ</b><small>Демо-ссылка для близких</small></span>
+        ${ICON('chevron-right')}
+      </button>
+      ${!user.meds.length ? `
+        <button class="menu-item" type="button" data-action="seed-demo">
+          <span class="menu-item__icon">${ICON('sparkles')}</span>
+          <span class="menu-item__body"><b>Загрузить примеры</b><small>Демо-аптечка для знакомства</small></span>
+          ${ICON('chevron-right')}
+        </button>
+      ` : ''}
+
+      <p class="menu__label">Аккаунт</p>
+      <button class="menu-item" type="button" data-action="switch-user">
+        <span class="menu-item__icon">${ICON('logout')}</span>
+        <span class="menu-item__body"><b>Сменить пользователя</b><small>Выйти из текущего профиля</small></span>
+        ${ICON('chevron-right')}
+      </button>
+      <button class="menu-item menu-item--danger" type="button" data-action="reset-all">
+        <span class="menu-item__icon">${ICON('trash')}</span>
+        <span class="menu-item__body"><b>Сбросить все данные</b><small>Удалить аккаунты, лекарства и настройки</small></span>
+        ${ICON('chevron-right')}
+      </button>
+    </div>
+
+    <p class="profile-footer">TiMed MVP · данные только на этом устройстве</p>
+  `;
+}
+
+/* ============================================================
+   Modals: add medicine, details, places, journal, family, reset
+   ============================================================ */
+function openAddChoice() {
+  openSheet(`
+    ${sheetHead('Что добавить?', 'Выберите способ — данные можно изменить позже')}
+    <button class="choice-card" type="button" data-action="scan-start" style="margin-top:0">
+      <span class="choice-card__icon">${ICON('camera')}</span>
+      <span class="choice-card__body"><b>Сканировать штрих-код</b><small>Название и дозировка подставятся автоматически</small></span>
+      ${ICON('chevron-right')}
+    </button>
+    <button class="choice-card" type="button" data-action="manual-add">
+      <span class="choice-card__icon">${ICON('edit')}</span>
+      <span class="choice-card__body"><b>Ввести вручную</b><small>Название, количество, срок и место</small></span>
+      ${ICON('chevron-right')}
+    </button>
+    <div class="sheet__note"><strong>Совет.</strong> Укажите срок годности сразу — TiMed напомнит за 60 дней до окончания.</div>
+  `);
+}
+
+function openMedForm(medOrOptions = null, options = {}) {
+  const user = me();
+  if (!user) return;
+  const med = medOrOptions && medOrOptions.id ? medOrOptions : null;
+  const prefill = options || {};
+  editingMedId = med ? med.id : null;
+
+  const placeId = prefill.placeId || (med ? med.placeId : user.places[0]?.id) || '';
+  const name = prefill.name || (med ? med.name : '');
+  const qty = prefill.qty !== undefined ? prefill.qty : (med ? med.qty : '');
+  const unit = prefill.unit || (med ? med.unit : 'таб.');
+  const barcode = prefill.barcode || (med && med.barcode) || '';
+  const expMonth = prefill.exp
+    ? prefill.exp.slice(0, 7)
+    : (med && med.exp ? med.exp.slice(0, 7) : monthValue(addMonths(new Date(), 12)));
+
+  openSheet(`
+    ${sheetHead(med ? 'Изменить лекарство' : 'Новое лекарство', med ? 'Обновите данные упаковки' : 'Заполните то, что указано на упаковке')}
+    <form id="med-form" novalidate>
+      <input id="med-barcode" type="hidden" value="${E(barcode)}">
+      ${barcode ? `<p class="form-hint" style="margin:0 0 10px">Штрих-код: <span class="mono">${E(barcode)}</span></p>` : ''}
+      <label class="field" style="margin-top:0">
+        <span class="field__label">Название <span class="mono">ОБЯЗАТЕЛЬНО</span></span>
+        <input id="med-name" name="name" type="text" value="${E(name)}" placeholder="Например, Ибупрофен 200 мг" maxlength="70" autocomplete="off">
+      </label>
+      <div class="field-row">
+        <label class="field">
+          <span class="field__label">Количество</span>
+          <input id="med-qty" name="qty" type="number" inputmode="decimal" min="0" step="1" value="${E(qty)}" placeholder="0">
+        </label>
+        <label class="field">
+          <span class="field__label">Единица</span>
+          <select id="med-unit" name="unit">
+            ${UNITS.map((item) => `<option value="${E(item)}"${item === unit ? ' selected' : ''}>${E(item)}</option>`).join('')}
+          </select>
+        </label>
+      </div>
+      <label class="field">
+        <span class="field__label">Срок годности</span>
+        <input id="med-exp" name="exp" type="month" value="${E(expMonth)}">
+      </label>
+      <label class="field">
+        <span class="field__label">Место хранения</span>
+        <select id="med-place" name="place">
+          ${user.places.map((place) => `<option value="${E(place.id)}"${place.id === placeId ? ' selected' : ''}>${E(place.name)}</option>`).join('')}
+        </select>
+      </label>
+      ${med ? '' : `
+        <label class="field">
+          <span class="field__label">Напоминание <span class="mono">НЕОБЯЗАТЕЛЬНО</span></span>
+          <input id="med-time" name="time" type="time" value="">
+        </label>
+        <p class="form-hint">Если оставить поле пустым, лекарство просто появится в аптечке.</p>
+      `}
+      <div class="form-error" id="med-error" role="alert"></div>
+      <button class="btn btn--primary" type="submit" style="margin-top:4px">
+        ${med ? 'Сохранить изменения' : 'Добавить в аптечку'}
+      </button>
+      <button class="btn btn--ghost" type="button" data-action="close-sheet">Отмена</button>
+    </form>
+  `);
+}
+
+function saveMed() {
+  const user = me();
+  const form = $('#med-form');
+  if (!user || !form) return;
+  const nameInput = $('#med-name');
+  const qtyInput = $('#med-qty');
+  const expInput = $('#med-exp');
+  const placeInput = $('#med-place');
+  const error = $('#med-error');
+  const name = nameInput.value.trim();
+  const qtyRaw = qtyInput.value.trim();
+  const qty = Number(qtyRaw);
+  const expMonth = expInput.value;
+  const placeId = placeInput.value;
+  const barcodeInput = $('#med-barcode');
+  const barcode = barcodeInput ? barcodeInput.value.trim() : '';
+
+  error.textContent = '';
+  if (!name) {
+    error.textContent = 'Укажите название лекарства';
+    nameInput.focus();
+    return;
+  }
+  if (qtyRaw === '' || !Number.isFinite(qty) || qty < 0) {
+    error.textContent = 'Количество должно быть числом от 0';
+    qtyInput.focus();
+    return;
+  }
+  if (!expMonth) {
+    error.textContent = 'Укажите срок годности';
+    expInput.focus();
+    return;
+  }
+  if (!user.places.some((place) => place.id === placeId)) {
+    error.textContent = 'Выберите место хранения';
+    return;
+  }
+
+  const exp = endOfMonth(expMonth);
+  const editing = editingMedId ? user.meds.find((med) => med.id === editingMedId) : null;
+
+  if (editing) {
+    const previousQty = editing.qty;
+    editing.name = name;
+    editing.qty = qty;
+    editing.unit = $('#med-unit').value;
+    editing.exp = exp;
+    editing.placeId = placeId;
+    if (barcode) editing.barcode = barcode;
+    if (qty > previousQty) logPurchase(user, editing, qty - previousQty, 'refill');
+    save();
+    closeSheet();
+    renderView();
+    toast('Карточка обновлена');
+    return;
+  }
+
+  const med = {
+    id: uid(),
+    name,
+    qty,
+    unit: $('#med-unit').value,
+    exp,
+    placeId,
+    ...(barcode ? { barcode } : {}),
+    addedAt: new Date().toISOString()
+  };
+  user.meds.push(med);
+  logPurchase(user, med, qty, 'purchase');
+
+  const timeInput = $('#med-time');
+  if (timeInput && timeInput.value) {
+    user.reminders.push({ id: uid(), medId: med.id, time: timeInput.value, dose: 1 });
+  }
+
+  save();
+  closeSheet();
+  currentTab = 'kit';
+  renderView();
+  toast(`«${med.name}» добавлено в аптечку`);
+}
+
+function medDetailBody(user, med) {
+  const status = statusOf(med);
+  const place = placeOf(user, med);
+  const reminders = sortedReminders(user).filter((reminder) => reminder.medId === med.id);
+  const now = new Date();
+  const nextHour = `${pad((now.getHours() + 1) % 24)}:00`;
+
+  return `
+    ${sheetHead(med.name, `${E(place ? place.name : 'Без места')} · до ${E(fmtExpiry(med.exp))}`)}
+    <div class="detail-tagline">
+      <span class="tag tag--${status.tag}">${status.label}</span>
+      <span>${E(lostDaysText(med.exp))}</span>
+    </div>
+
+    <div class="stepper">
+      <div class="stepper__value">
+        <b>${med.qty}</b>
+        <span>${E(med.unit)} в запасе</span>
+      </div>
+      <div class="stepper__controls">
+        <button class="step-btn" type="button" data-action="qty-dec" data-id="${E(med.id)}" aria-label="Уменьшить количество">${ICON('minus')}</button>
+        <button class="step-btn" type="button" data-action="qty-inc" data-id="${E(med.id)}" aria-label="Увеличить количество">${ICON('plus')}</button>
+      </div>
+    </div>
+
+    <div class="detail-grid">
+      <div class="info-tile">
+        <span>Срок годности</span>
+        <b>${E(fmtExpiry(med.exp))}</b>
+      </div>
+      <div class="info-tile">
+        <span>Место</span>
+        <b>${E(place ? place.name : 'Без места')}</b>
+      </div>
+    </div>
+
+    <div class="field" style="margin-top:16px">
+      <span class="field__label">Напоминания <span class="mono">${reminders.length ? reminders.length + ' шт.' : 'НЕТ'}</span></span>
+      ${reminders.length ? `
+        <div class="rem-list">
+          ${reminders.map((reminder) => `
+            <span class="rem">${E(reminder.time)}
+              <button type="button" data-action="remove-reminder" data-id="${E(reminder.id)}" data-med="${E(med.id)}" aria-label="Удалить напоминание на ${E(reminder.time)}">${ICON('x')}</button>
+            </span>
+          `).join('')}
+        </div>
+      ` : '<p class="form-hint" style="margin-top:2px">Пока нет — добавьте время, чтобы приём появился в расписании.</p>'}
+    </div>
+
+    <form class="rem-add" id="detail-reminder-form" data-med="${E(med.id)}" novalidate>
+      <label class="field">
+        <span class="field__label">Добавить время</span>
+        <input type="time" name="time" value="${nextHour}" required>
+      </label>
+      <button class="btn btn--primary btn--sm" type="submit" style="min-height:49px">${ICON('plus')}</button>
+    </form>
+
+    <div class="detail-actions">
+      <button class="btn btn--ghost" type="button" data-action="edit-med" data-id="${E(med.id)}">
+        ${ICON('edit')} Изменить данные
+      </button>
+      <button class="btn btn--coral" type="button" data-action="delete-med" data-id="${E(med.id)}">
+        ${ICON('trash')} Удалить лекарство
+      </button>
+    </div>
+  `;
+}
+
+function openMedDetail(id) {
+  const user = me();
+  if (!user) return;
+  const med = user.meds.find((item) => item.id === id);
+  if (!med) return;
+  openSheet(medDetailBody(user, med));
+}
+
+function refreshDetail(id) {
+  const user = me();
+  if (!user) return;
+  const med = user.meds.find((item) => item.id === id);
+  const body = $('#sheet-root .sheet__body');
+  if (!med || !body) return;
+  body.innerHTML = medDetailBody(user, med);
+}
+
+function changeQty(id, delta) {
+  const user = me();
+  const med = user ? user.meds.find((item) => item.id === id) : null;
+  if (!med) return;
+  if (delta > 0) {
+    med.qty += delta;
+    logPurchase(user, med, delta, 'refill');
+    toast(`Запас пополнен: ${med.qty} ${med.unit}`);
+  } else {
+    med.qty = Math.max(0, med.qty + delta);
+  }
+  save();
+  refreshDetail(id);
+}
+
+function removeReminder(reminderId, medId) {
+  const user = me();
+  if (!user) return;
+  const med = user.meds.find((item) => item.id === medId);
+  if (med) {
+    const refund = user.intakes
+      .filter((entry) => entry.remId === reminderId && entry.date === dateKey())
+      .reduce((sum, entry) => sum + (entry.qty || 1), 0);
+    med.qty += refund;
+  }
+  user.reminders = user.reminders.filter((reminder) => reminder.id !== reminderId);
+  user.intakes = user.intakes.filter((entry) => entry.remId !== reminderId);
+  save();
+  refreshDetail(medId);
+  renderView();
+  toast('Напоминание удалено');
+}
+
+function openDeleteMedConfirm(id) {
+  const user = me();
+  const med = user ? user.meds.find((item) => item.id === id) : null;
+  if (!med) return;
+  openSheet(`
+    ${sheetHead('Удалить лекарство?', 'Это действие нельзя отменить')}
+    <div class="confirm-hero">${ICON('trash')}</div>
+    <p style="font-size:13px;line-height:1.5;color:var(--muted)">
+      «${E(med.name)}» исчезнет из аптечки, расписания и отметок приёма. Записи в журнале покупок останутся.
+    </p>
+    <div class="sheet__actions">
+      <button class="btn btn--danger" type="button" data-action="confirm-delete-med" data-id="${E(med.id)}">Да, удалить</button>
+      <button class="btn btn--ghost" type="button" data-action="close-sheet">Отмена</button>
+    </div>
+  `);
+}
+
+function deleteMed(id) {
+  const user = me();
+  if (!user) return;
+  const med = user.meds.find((item) => item.id === id);
+  if (!med) return;
+  user.meds = user.meds.filter((item) => item.id !== id);
+  user.reminders = user.reminders.filter((reminder) => reminder.medId !== id);
+  user.intakes = user.intakes.filter((entry) => entry.medId !== id);
+  save();
+  closeSheet();
+  renderView();
+  toast(`«${med.name}» удалено`);
+}
+
+function openReminderSheet() {
+  const user = me();
+  if (!user) return;
+  if (!user.meds.length) {
+    toast('Сначала добавьте лекарство');
+    openMedForm();
+    return;
+  }
+  const now = new Date();
+  const nextHour = `${pad((now.getHours() + 1) % 24)}:00`;
+  openSheet(`
+    ${sheetHead('Новое напоминание', 'Каждый день в выбранное время')}
+    <form id="reminder-form" novalidate>
+      <label class="field" style="margin-top:0">
+        <span class="field__label">Лекарство</span>
+        <select name="medId">
+          ${user.meds.map((med) => `<option value="${E(med.id)}">${E(med.name)}</option>`).join('')}
+        </select>
+      </label>
+      <label class="field">
+        <span class="field__label">Время приёма</span>
+        <input type="time" name="time" value="${nextHour}" required>
+      </label>
+      <div class="form-error" id="reminder-error" role="alert"></div>
+      <button class="btn btn--primary" type="submit">Добавить в расписание</button>
+    </form>
+  `);
+}
+
+function saveReminder() {
+  const user = me();
+  const form = $('#reminder-form');
+  if (!user || !form) return;
+  const medId = form.elements.medId.value;
+  const time = form.elements.time.value;
+  const error = $('#reminder-error');
+  error.textContent = '';
+  if (!time) {
+    error.textContent = 'Выберите время приёма';
+    return;
+  }
+  if (user.reminders.some((reminder) => reminder.medId === medId && reminder.time === time)) {
+    error.textContent = 'На это время уже есть напоминание';
+    return;
+  }
+  user.reminders.push({ id: uid(), medId, time, dose: 1 });
+  save();
+  closeSheet();
+  renderView();
+  toast('Напоминание добавлено');
+}
+
+function openAddPlace() {
+  openSheet(`
+    ${sheetHead('Новое место', 'Где ещё хранятся лекарства?')}
+    <form id="place-form" novalidate>
+      <label class="field" style="margin-top:0">
+        <span class="field__label">Название места</span>
+        <input id="place-name" name="name" type="text" placeholder="Например, Рабочий стол" maxlength="40" autocomplete="off">
+      </label>
+      <p class="form-hint">Например: дача, машина, спортивная сумка или ящик на работе.</p>
+      <div class="form-error" id="place-error" role="alert"></div>
+      <button class="btn btn--primary" type="submit">Сохранить место</button>
+    </form>
+  `);
+}
+
+function savePlace() {
+  const user = me();
+  const form = $('#place-form');
+  if (!user || !form) return;
+  const input = $('#place-name');
+  const error = $('#place-error');
+  const name = input.value.trim();
+  error.textContent = '';
+  if (name.length < 2) {
+    error.textContent = 'Название — минимум 2 символа';
+    input.focus();
+    return;
+  }
+  if (user.places.some((place) => place.name.toLowerCase() === name.toLowerCase())) {
+    error.textContent = 'Такое место уже есть';
+    input.focus();
+    return;
+  }
+  user.places.push({
+    id: uid(),
+    name,
+    icon: inferPlaceIcon(name),
+    tone: PLACE_TONES[user.places.length % PLACE_TONES.length]
+  });
+  save();
+  closeSheet();
+  currentTab = 'places';
+  renderView();
+  toast(`Место «${name}» добавлено`);
+}
+
+function openPlaceSheet(id) {
+  const user = me();
+  if (!user) return;
+  const place = user.places.find((item) => item.id === id);
+  if (!place) return;
+  const meds = sortMeds(user.meds.filter((med) => med.placeId === place.id));
+  openSheet(`
+    ${sheetHead(place.name, `${meds.length} ${plural(meds.length, 'препарат', 'препарата', 'препаратов')} в этом месте`)}
+    ${meds.length ? meds.map((med) => `
+      <button class="choice-card" type="button" data-action="open-med" data-id="${E(med.id)}" style="margin-top:0">
+        <span class="choice-card__icon">${ICON(medIcon(med))}</span>
+        <span class="choice-card__body">
+          <b>${E(med.name)}</b>
+          <small>${med.qty} ${E(med.unit)} · до ${E(fmtExpiry(med.exp))}</small>
+        </span>
+        ${ICON('chevron-right')}
+      </button>
+    `).join('') : `
+      <div class="search-empty" style="padding:22px 0">
+        <b>Здесь пока пусто</b>
+        Добавьте лекарство — и оно появится в этом месте.
+      </div>
+    `}
+    <div class="sheet__actions">
+      <button class="btn btn--primary" type="button" data-action="place-add-med" data-id="${E(place.id)}">
+        ${ICON('plus')} Добавить сюда
+      </button>
+    </div>
+  `);
+}
+
+function openJournal() {
+  const user = me();
+  if (!user) return;
+  const entries = user.purchases.slice().sort((a, b) => String(b.at).localeCompare(String(a.at)));
+  const labels = { purchase: 'Покупка', refill: 'Пополнение', seed: 'Добавлено' };
+  const icons = { purchase: 'kit', refill: 'plus', seed: 'sparkles' };
+  openSheet(`
+    ${sheetHead('Журнал покупок', `${entries.length} ${plural(entries.length, 'запись', 'записи', 'записей')} о пополнениях`)}
+    ${entries.length ? `<div class="journal">
+      ${entries.map((entry) => `
+        <div class="journal__item">
+          <span class="journal__icon">${ICON(icons[entry.kind] || 'kit')}</span>
+          <div class="journal__body">
+            <b>${E(entry.name)}</b>
+            <small>${labels[entry.kind] || 'Пополнение'} · ${E(fmtShortDate(entry.date))}</small>
+          </div>
+          <span class="journal__qty journal__qty--plus">+${entry.qty} ${E(entry.unit)}</span>
+        </div>
+      `).join('')}
+    </div>` : `<div class="search-empty"><b>Журнал пока пуст</b>Он заполнится, когда вы добавите лекарство или пополните запас.</div>`}
+    <div class="sheet__note">Журнал хранится локально и помогает помнить, когда закончилась упаковка.</div>
+  `);
+}
+
+function openFamily() {
+  const user = me();
+  openSheet(`
+    ${sheetHead('Семейный доступ', 'Общая аптечка — спокойнее для всех')}
+    <div class="family-illustration" aria-hidden="true">
+      <span>${ICON('users')}</span><span>${ICON('heart')}</span><span>${ICON('users')}</span>
+    </div>
+    <p style="font-size:12.5px;line-height:1.55;color:var(--muted)">
+      Пригласите близких, чтобы они видели остатки, сроки годности и расписание приёма. В MVP это демонстрационная ссылка.
+    </p>
+    <div class="link-box">${ICON('share')}timed.app/join/demo</div>
+    <div class="sheet__actions">
+      <button class="btn btn--primary" type="button" data-action="copy-link">${ICON('copy')} Скопировать ссылку</button>
+    </div>
+    <div class="sheet__note">${user ? `<strong>${E(user.name)}</strong>, в полной версии ссылка создаст общую аптечку с синхронизацией между устройствами.` : ''}</div>
+  `);
+}
+
+function copyLink() {
+  const text = 'https://timed.app/join/demo';
+  const done = () => toast('Ссылка скопирована');
+  const fallback = () => {
+    try {
+      const area = document.createElement('textarea');
+      area.value = text;
+      area.style.position = 'fixed';
+      area.style.opacity = '0';
+      document.body.appendChild(area);
+      area.select();
+      document.execCommand('copy');
+      area.remove();
+      done();
+    } catch (error) {
+      toast('Скопируйте ссылку вручную: timed.app/join/demo');
+    }
+  };
+  if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+    navigator.clipboard.writeText(text).then(done).catch(fallback);
+  } else {
+    fallback();
+  }
+}
+
+function openResetConfirm() {
+  openSheet(`
+    ${sheetHead('Сбросить всё?', 'Это действие нельзя отменить')}
+    <div class="confirm-hero">${ICON('alert')}</div>
+    <p style="font-size:12.5px;line-height:1.55;color:var(--muted)">
+      Будут удалены все аккаунты, лекарства, напоминания, покупки и настройки на этом устройстве. Приложение начнётся с чистого листа.
+    </p>
+    <div class="sheet__actions">
+      <button class="btn btn--danger" type="button" data-action="confirm-reset">Да, удалить всё</button>
+      <button class="btn btn--ghost" type="button" data-action="close-sheet">Оставить как есть</button>
+    </div>
+  `);
+}
+
+function resetAll() {
+  try {
+    localStorage.removeItem(STORAGE_KEY);
+  } catch (error) { /* ignore */ }
+  state = freshState();
+  currentTab = 'today';
+  kitFilter = 'all';
+  kitQuery = '';
+  authMode = 'register';
+  onboarding = null;
+  editingMedId = null;
+  const root = $('#sheet-root');
+  if (root) {
+    root.hidden = true;
+    root.innerHTML = '';
+  }
+  const view = $('#view');
+  if (view) view.innerHTML = '';
+  renderAuth();
+  toast('Все данные удалены');
+}
+
+function switchUser() {
+  state.session = null;
+  authMode = 'login';
+  save();
+  closeSheet(false);
+  renderAuth();
+  toast('Вы вышли из профиля');
+}
+
+function loadDemo() {
+  const user = me();
+  if (!user) return;
+  if (user.meds.length) {
+    toast('В аптечке уже есть лекарства');
+    return;
+  }
+  if (seedDemo(user)) {
+    save();
+    currentTab = 'today';
+    kitFilter = 'all';
+    renderView();
+    toast('Примеры загружены — можно пробовать');
+  }
+}
+
+/* ============================================================
+   Auth
+   ============================================================ */
+function setAppInert(value) {
+  const app = $('#app');
+  if (!app) return;
+  app.inert = Boolean(value);
+  app.toggleAttribute('inert', Boolean(value));
+  if (value) app.setAttribute('aria-hidden', 'true');
+  else app.removeAttribute('aria-hidden');
+}
+
+function renderAuth() {
+  const auth = $('#auth');
+  const onboardingNode = $('#onboarding');
+  if (!auth) return;
+  if (onboardingNode) onboardingNode.hidden = true;
+  onboarding = null;
+  authMode = state.users.length ? authMode : 'register';
+  const isRegister = authMode === 'register';
+  setAppInert(true);
+  auth.hidden = false;
+
+  auth.innerHTML = `
+    <div class="auth__inner">
+      <div class="auth__brand">
+        <span class="auth__logo">${ICON('leaf')}</span>
+        <h1>Ti<em>Med</em></h1>
+        <p>Аптечка под контролем:<br>количество, места и сроки</p>
+      </div>
+
+      <div class="auth__card">
+        <div class="segmented" role="tablist" aria-label="Вход или регистрация">
+          <button class="${isRegister ? '' : 'is-active'}" type="button" role="tab"
+            aria-selected="${!isRegister}" data-action="auth-mode" data-mode="login">Вход</button>
+          <button class="${isRegister ? 'is-active' : ''}" type="button" role="tab"
+            aria-selected="${isRegister}" data-action="auth-mode" data-mode="register">Регистрация</button>
+        </div>
+
+        <form id="auth-form" novalidate>
+          ${isRegister ? `
+            <label class="field" style="margin-top:0">
+              <span class="field__label">Имя</span>
+              <input id="auth-name" name="name" type="text" autocomplete="name" placeholder="Как к вам обращаться?" maxlength="40">
+            </label>
+          ` : ''}
+          <label class="field" style="margin-top:${isRegister ? '11px' : '0'}">
+            <span class="field__label">Почта</span>
+            <input id="auth-email" name="email" type="email" autocomplete="email" placeholder="you@example.com">
+          </label>
+          <label class="field">
+            <span class="field__label">Пароль <span class="mono">МИНИМУМ 6 СИМВОЛОВ</span></span>
+            <span class="password-wrap">
+              <input id="auth-pass" name="password" type="password" autocomplete="${isRegister ? 'new-password' : 'current-password'}" placeholder="••••••">
+              <button class="password-toggle" type="button" data-action="toggle-password" aria-label="Показать пароль">
+                ${ICON('eye')}
+              </button>
+            </span>
+          </label>
+          <div class="auth__error" id="auth-error" role="alert"></div>
+          <button class="btn btn--primary auth__submit" type="submit">
+            ${isRegister ? 'Создать аккаунт' : 'Войти'}
+            ${ICON('arrow-right')}
+          </button>
+        </form>
+
+        <div class="auth__divider">или</div>
+        <button class="btn btn--ghost" type="button" data-action="auth-guest">
+          ${ICON('leaf')} Продолжить как гость
+        </button>
+      </div>
+
+      <p class="auth__note">
+        ${ICON('lock')}
+        <span>Данные и пароль остаются только на этом устройстве.<br>Это MVP без сервера и реальной синхронизации.</span>
+      </p>
+    </div>
+  `;
+}
+
+function switchAuthMode(mode) {
+  if (!['login', 'register'].includes(mode) || mode === authMode) return;
+  const email = $('#auth-email') ? $('#auth-email').value : '';
+  authMode = mode;
+  renderAuth();
+  const emailInput = $('#auth-email');
+  if (emailInput && email) emailInput.value = email;
+  const first = authMode === 'register' ? $('#auth-name') : $('#auth-email');
+  if (first) setTimeout(() => first.focus({ preventScroll: true }), 60);
+}
+
+function submitAuth() {
+  const error = $('#auth-error');
+  if (!error) return;
+  const isRegister = authMode === 'register';
+  const name = isRegister && $('#auth-name') ? $('#auth-name').value.trim() : '';
+  const email = $('#auth-email') ? $('#auth-email').value.trim().toLowerCase() : '';
+  const password = $('#auth-pass') ? $('#auth-pass').value : '';
+  const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+  error.textContent = '';
+  if (isRegister && name.length < 2) {
+    error.textContent = 'Введите имя — хотя бы 2 символа';
+    $('#auth-name').focus();
+    return;
+  }
+  if (!emailPattern.test(email)) {
+    error.textContent = 'Введите корректную почту';
+    $('#auth-email').focus();
+    return;
+  }
+  if (password.length < 6) {
+    error.textContent = 'Пароль должен содержать минимум 6 символов';
+    $('#auth-pass').focus();
+    return;
+  }
+
+  if (isRegister) {
+    if (findUserByEmail(email)) {
+      error.textContent = 'Эта почта уже зарегистрирована. Войдите в аккаунт.';
+      return;
+    }
+    const user = createUser({ name, email, password });
+    state.session = user.id;
+    save();
+    $('#auth').hidden = true;
+    startOnboarding(user);
+    return;
+  }
+
+  const user = findUserByEmail(email);
+  if (!user) {
+    error.textContent = 'Аккаунт не найден. Сначала зарегистрируйтесь.';
+    return;
+  }
+  if (user.pass !== hashPassword(password)) {
+    error.textContent = 'Неверный пароль. Попробуйте ещё раз.';
+    $('#auth-pass').select();
+    return;
+  }
+  state.session = user.id;
+  currentTab = 'today';
+  kitFilter = 'all';
+  kitQuery = '';
+  save();
+  $('#auth').hidden = true;
+  if (!user.onboarded || !roleById(user.role) || !goalById(user.goal)) startOnboarding(user);
+  else showApp();
+}
+
+function guestLogin() {
+  let guest = state.users.find((user) => user.guest);
+  if (!guest) {
+    guest = createUser({ name: 'Гость', email: '', password: uid(), guest: true });
+  }
+  state.session = guest.id;
+  currentTab = 'today';
+  kitFilter = 'all';
+  kitQuery = '';
+  save();
+  const auth = $('#auth');
+  if (auth) auth.hidden = true;
+  if (!guest.onboarded || !roleById(guest.role) || !goalById(guest.goal)) startOnboarding(guest);
+  else showApp();
+}
+
+/* ============================================================
+   Onboarding survey
+   ============================================================ */
+function startOnboarding(user, edit = false) {
+  if (!user) return;
+  onboarding = {
+    mode: edit ? 'edit' : 'new',
+    step: 0,
+    role: roleById(user.role) ? user.role : null,
+    goal: goalById(user.goal) ? user.goal : null,
+    demo: !edit
+  };
+  const auth = $('#auth');
+  if (auth) auth.hidden = true;
+  setAppInert(true);
+  renderOnboarding();
+}
+
+function onboardingOptions(items, selectedId, action) {
+  return items.map((item) => `
+    <button class="onb-option${selectedId === item.id ? ' is-selected' : ''}" type="button"
+      data-action="${action}" data-value="${item.id}" aria-pressed="${selectedId === item.id}">
+      <span class="onb-option__icon">${ICON(item.icon)}</span>
+      <b>${E(item.label)}</b>
+      <small>${E(item.hint)}</small>
+    </button>
+  `).join('');
+}
+
+function renderOnboarding() {
+  const node = $('#onboarding');
+  const user = me();
+  if (!node || !onboarding || !user) return;
+  const isEdit = onboarding.mode === 'edit';
+  const step = onboarding.step;
+  const selectedRole = roleById(onboarding.role);
+  const selectedGoal = goalById(onboarding.goal);
+
+  let content = '';
+  let foot = '';
+
+  if (step === 0) {
+    content = `
+      <span class="onb__eyebrow">Шаг 1 из 2 · знакомство</span>
+      <h1>Кто вы?</h1>
+      <p class="onb__sub">Подберём порядок экранов и подсказки под ваш ритм. Это займёт меньше минуты.</p>
+      <div class="onb__options" role="group" aria-label="Кто вы">
+        ${onboardingOptions(ROLES, onboarding.role, 'onb-role')}
+      </div>
+    `;
+    foot = `
+      <button class="btn btn--primary" type="button" data-action="onb-next" ${onboarding.role ? '' : 'disabled'}>
+        Дальше ${ICON('arrow-right')}
+      </button>
+      <p class="onb__hint">${onboarding.role ? 'Можно изменить позже в профиле' : 'Выберите один вариант, чтобы продолжить'}</p>
+    `;
+  } else if (step === 1) {
+    content = `
+      <button class="onb__back" type="button" data-action="onb-back">${ICON('arrow-left')} Назад</button>
+      <span class="onb__eyebrow">Шаг 2 из 2 · цель</span>
+      <h1>Что должно стать <span>проще?</span></h1>
+      <p class="onb__sub">Выберите главную цель — TiMed будет чаще показывать то, что важно именно вам.</p>
+      <div class="onb__options" role="group" aria-label="Главная цель">
+        ${onboardingOptions(GOALS, onboarding.goal, 'onb-goal')}
+      </div>
+    `;
+    foot = `
+      <button class="btn btn--primary" type="button" data-action="onb-next" ${onboarding.goal ? '' : 'disabled'}>
+        Готово ${ICON('arrow-right')}
+      </button>
+      <p class="onb__hint">${onboarding.goal ? 'Остался последний шаг' : 'Выберите одну цель, чтобы продолжить'}</p>
+    `;
+  } else {
+    content = `
+      <button class="onb__back" type="button" data-action="onb-back">${ICON('arrow-left')} Назад</button>
+      <span class="onb__eyebrow">${isEdit ? 'Профиль' : 'Всё готово'}</span>
+      <div class="onb-done-hero">${ICON('leaf')}</div>
+      <h1>${isEdit ? 'Проверьте ответы' : 'Аптечка готова <span>к старту</span>'}</h1>
+      <p class="onb__sub">${isEdit ? 'Обновите то, что изменилось. Остальные данные останутся на месте.' : `Приятно познакомиться, ${E(firstName(user.name))}. Вот что мы запомнили:`}</p>
+
+      <div class="onb-summary">
+        <div class="onb-summary__row">
+          <span class="onb-option__icon">${ICON(selectedRole ? selectedRole.icon : 'users')}</span>
+          <div class="onb-summary__body"><span>Кто вы</span><b>${E(selectedRole ? selectedRole.label : 'Не выбран')}</b></div>
+          <button class="onb-summary__edit" type="button" data-action="onb-edit" data-step="0" aria-label="Изменить ответ «Кто вы»">${ICON('edit')}</button>
+        </div>
+        <div class="onb-summary__row">
+          <span class="onb-option__icon">${ICON(selectedGoal ? selectedGoal.icon : 'sparkles')}</span>
+          <div class="onb-summary__body"><span>Главная цель</span><b>${E(selectedGoal ? selectedGoal.label : 'Не выбрана')}</b></div>
+          <button class="onb-summary__edit" type="button" data-action="onb-edit" data-step="1" aria-label="Изменить цель">${ICON('edit')}</button>
+        </div>
+      </div>
+
+      ${isEdit ? '' : `
+        <label class="switch">
+          <input type="checkbox" id="onb-demo" ${onboarding.demo ? 'checked' : ''}>
+          <span class="switch__track"></span>
+          <span class="switch__body"><b>Заполнить демо-аптечкой</b><small>8 лекарств, расписание и журнал для знакомства</small></span>
+        </label>
+      `}
+    `;
+    foot = `
+      <button class="btn btn--primary" type="button" data-action="onb-finish">
+        ${isEdit ? 'Сохранить ответы' : 'Открыть аптечку'} ${ICON('arrow-right')}
+      </button>
+      <p class="onb__hint">${isEdit ? 'Изменения сохранятся в профиле' : 'Всё можно изменить в разделе «Ещё»'}</p>
+    `;
+  }
+
+  node.hidden = false;
+  node.innerHTML = `
+    <div class="onb__inner">
+      <header class="onb__top">
+        <div class="brand">
+          <span class="brand__mark">${ICON('leaf')}</span>
+          <span>Ti<em>Med</em></span>
+        </div>
+        <div class="onb__steps" aria-hidden="true">
+          ${[0, 1, 2].map((index) => `<span class="onb__step${index < step ? ' is-done' : ''}${index === step ? ' is-current' : ''}"></span>`).join('')}
+        </div>
+        ${isEdit ? `<button class="icon-btn icon-btn--plain onb__close" type="button" data-action="onb-close" aria-label="Закрыть">${ICON('x')}</button>` : ''}
+      </header>
+      <div class="onb__content">${content}</div>
+      <footer class="onb__foot">${foot}</footer>
+    </div>
+  `;
+  node.scrollTop = 0;
+}
+
+function finishOnboarding() {
+  const user = me();
+  if (!user || !onboarding) return;
+  if (!onboarding.role || !onboarding.goal) {
+    onboarding.step = !onboarding.role ? 0 : 1;
+    renderOnboarding();
+    toast('Ответьте на оба вопроса');
+    return;
+  }
+  const wasEdit = onboarding.mode === 'edit';
+  const withDemo = !wasEdit && Boolean($('#onb-demo') ? $('#onb-demo').checked : onboarding.demo);
+  user.role = onboarding.role;
+  user.goal = onboarding.goal;
+  user.onboarded = true;
+  let seeded = false;
+  if (!wasEdit && withDemo) seeded = seedDemo(user);
+  save();
+  onboarding = null;
+  const node = $('#onboarding');
+  if (node) node.hidden = true;
+  currentTab = wasEdit ? 'more' : 'today';
+  kitFilter = 'all';
+  showApp();
+  toast(wasEdit ? 'Ответы профиля обновлены' : (seeded ? 'Добро пожаловать! Примеры уже внутри' : 'Добро пожаловать в TiMed'));
+}
+
+function closeOnboardingEdit() {
+  if (!onboarding || onboarding.mode !== 'edit') return;
+  onboarding = null;
+  const node = $('#onboarding');
+  if (node) node.hidden = true;
+  currentTab = 'more';
+  showApp();
+}
+
+function showApp() {
+  const user = me();
+  if (!user) {
+    renderAuth();
+    return;
+  }
+  const auth = $('#auth');
+  const onboardingNode = $('#onboarding');
+  if (auth) auth.hidden = true;
+  if (onboardingNode) onboardingNode.hidden = true;
+  setAppInert(false);
+  renderView();
+}
+
+/* ============================================================
+   Scanner (real camera: html5-qrcode + native BarcodeDetector when available)
+   ============================================================ */
+function setScanStatus(text, kind) {
+  const status = $('#scanner-status');
+  if (!status) return;
+  status.textContent = text;
+  status.classList.toggle('is-error', kind === 'error');
+  status.classList.toggle('is-ok', kind === 'ok');
+}
+
+function scanErrorMessage(error) {
+  const text = String(error && (error.name || error.message) || error || '');
+  if (/NotAllowed|Permission|denied/i.test(text)) {
+    return 'Доступ к камере запрещён. Разрешите его в настройках браузера или введите вручную';
+  }
+  if (/NotFound|DevicesNotFound|no camera|Requested device not found/i.test(text)) {
+    return 'Камера не найдена. Введите данные вручную';
+  }
+  if (/NotReadable|TrackStart|in use/i.test(text)) {
+    return 'Камера занята другим приложением';
+  }
+  return 'Не удалось запустить камеру. Введите данные вручную';
+}
+
+async function releaseCamera() {
+  const instance = html5Qr;
+  html5Qr = null;
+  if (!instance) return;
+  try { if (instance.isScanning) await instance.stop(); } catch (error) { /* already stopped */ }
+  try { instance.clear(); } catch (error) { /* nothing to clear */ }
+}
+
+async function startScanner() {
+  const scanner = $('#scanner');
+  const frame = $('#scanner-frame');
+  if (!scanner) return;
+
+  scannerSession += 1;
+  const session = scannerSession;
+  scanHandled = false;
+  await releaseCamera();
+  if (session !== scannerSession) return;
+
+  scanner.hidden = false;
+  scanner.setAttribute('aria-hidden', 'false');
+  if (frame) frame.classList.remove('is-live');
+  setScanStatus('Запрос доступа к камере…');
+
+  if (typeof Html5Qrcode === 'undefined') {
+    setScanStatus('Сканер не загрузился. Проверьте интернет или введите вручную', 'error');
+    return;
+  }
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    setScanStatus('Камера доступна только по HTTPS. Введите данные вручную', 'error');
+    return;
+  }
+
+  const F = window.Html5QrcodeSupportedFormats || {};
+  const formatsToSupport = [
+    F.EAN_13, F.EAN_8, F.UPC_A, F.UPC_E, F.CODE_128, F.CODE_39, F.ITF, F.QR_CODE, F.DATA_MATRIX
+  ].filter((value) => value !== undefined);
+
+  const instance = new Html5Qrcode('reader', {
+    formatsToSupport,
+    useBarCodeDetectorIfSupported: true,
+    verbose: false
+  });
+  html5Qr = instance;
+
+  try {
+    await instance.start(
+      { facingMode: 'environment' },
+      { fps: 10 },
+      onScanSuccess,
+      () => { /* кадр без кода — игнорируем */ }
+    );
+    if (session !== scannerSession) {
+      // сканер закрыли, пока шёл запрос разрешения — гасим камеру
+      try { await instance.stop(); } catch (error) { /* ignore */ }
+      try { instance.clear(); } catch (error) { /* ignore */ }
+      if (html5Qr === instance) html5Qr = null;
+      return;
+    }
+    if (frame) frame.classList.add('is-live');
+    setScanStatus('Сканируйте штрих-код');
+  } catch (error) {
+    if (session !== scannerSession) return;
+    if (html5Qr === instance) html5Qr = null;
+    setScanStatus(scanErrorMessage(error), 'error');
+  }
+}
+
+function stopScanner() {
+  scannerSession += 1;
+  const scanner = $('#scanner');
+  const frame = $('#scanner-frame');
+  if (frame) frame.classList.remove('is-live');
+  if (scanner) {
+    scanner.hidden = true;
+    scanner.setAttribute('aria-hidden', 'true');
+  }
+  releaseCamera().catch(() => {});
+}
+
+function onScanSuccess(decodedText) {
+  if (scanHandled) return;
+  const code = String(decodedText || '').trim();
+  if (!code) return;
+  scanHandled = true;
+
+  if (navigator.vibrate) navigator.vibrate(200);
+  setScanStatus('Код считан', 'ok');
+  stopScanner();
+
+  const user = me();
+  if (!user) return;
+
+  // Если такой код уже встречался в аптечке — подставляем данные из прошлой карточки
+  const known = user.meds.find((med) => med.barcode === code);
+  const prefill = { barcode: code };
+  if (known) {
+    prefill.name = known.name;
+    prefill.unit = known.unit;
+    prefill.placeId = known.placeId;
+    toast('Нашли в аптечке: ' + known.name);
+  } else {
+    toast('Код считан. Укажите название');
+  }
+  openMedForm(null, prefill);
+}
+
+document.addEventListener('visibilitychange', () => {
+  const scanner = $('#scanner');
+  if (document.hidden && scanner && !scanner.hidden) stopScanner();
+});
+window.addEventListener('pagehide', () => { releaseCamera().catch(() => {}); });
+
+/* ============================================================
+   Event handling
+   ============================================================ */
+function handleAction(action, element) {
+  const data = element.dataset;
+  switch (action) {
+    case 'tab':
+      setTab(data.tab);
+      break;
+    case 'go-kit':
+      kitFilter = data.filter || 'all';
+      kitQuery = '';
+      setTab('kit');
+      break;
+    case 'filter':
+      kitFilter = data.filter || 'all';
+      renderView();
+      break;
+    case 'clear-search':
+      kitQuery = '';
+      renderView();
+      setTimeout(() => {
+        const search = $('#kit-search');
+        if (search) search.focus({ preventScroll: true });
+      }, 50);
+      break;
+    case 'reset-filters':
+      kitQuery = '';
+      kitFilter = 'all';
+      renderView();
+      break;
+    case 'add-med':
+      openAddChoice();
+      break;
+    case 'manual-add':
+      openMedForm();
+      break;
+    case 'scan-start':
+      closeSheet(false);
+      startScanner();
+      break;
+    case 'scan-manual':
+      stopScanner();
+      openMedForm();
+      break;
+    case 'scan-cancel':
+      stopScanner();
+      break;
+    case 'open-med':
+      openMedDetail(data.id);
+      break;
+    case 'qty-inc':
+      changeQty(data.id, 1);
+      break;
+    case 'qty-dec':
+      changeQty(data.id, -1);
+      break;
+    case 'remove-reminder':
+      removeReminder(data.id, data.med);
+      break;
+    case 'edit-med': {
+      const user = me();
+      const med = user ? user.meds.find((item) => item.id === data.id) : null;
+      if (med) openMedForm(med);
+      break;
+    }
+    case 'delete-med':
+      openDeleteMedConfirm(data.id);
+      break;
+    case 'confirm-delete-med':
+      deleteMed(data.id);
+      break;
+    case 'add-place':
+      openAddPlace();
+      break;
+    case 'open-place':
+      openPlaceSheet(data.id);
+      break;
+    case 'place-add-med':
+      openMedForm(null, { placeId: data.id });
+      break;
+    case 'open-journal':
+      openJournal();
+      break;
+    case 'open-family':
+      openFamily();
+      break;
+    case 'copy-link':
+      copyLink();
+      break;
+    case 'reset-all':
+      openResetConfirm();
+      break;
+    case 'confirm-reset':
+      resetAll();
+      break;
+    case 'switch-user':
+      switchUser();
+      break;
+    case 'edit-profile':
+      startOnboarding(me(), true);
+      break;
+    case 'seed-demo':
+      loadDemo();
+      break;
+    case 'open-reminder-sheet':
+      openReminderSheet();
+      break;
+    case 'close-sheet':
+      closeSheet();
+      break;
+    case 'take': {
+      const user = me();
+      const reminder = user ? user.reminders.find((item) => item.id === data.id) : null;
+      if (user && reminder) toggleIntake(user, reminder);
+      break;
+    }
+    case 'auth-mode':
+      switchAuthMode(data.mode);
+      break;
+    case 'toggle-password': {
+      const input = $('#auth-pass');
+      if (!input) break;
+      const isPassword = input.type === 'password';
+      input.type = isPassword ? 'text' : 'password';
+      element.innerHTML = ICON(isPassword ? 'eye-off' : 'eye');
+      element.setAttribute('aria-label', isPassword ? 'Скрыть пароль' : 'Показать пароль');
+      break;
+    }
+    case 'auth-guest':
+      guestLogin();
+      break;
+    case 'onb-role':
+      if (onboarding) {
+        onboarding.role = data.value;
+        renderOnboarding();
+      }
+      break;
+    case 'onb-goal':
+      if (onboarding) {
+        onboarding.goal = data.value;
+        renderOnboarding();
+      }
+      break;
+    case 'onb-next':
+      if (onboarding) {
+        if (onboarding.step === 0 && !onboarding.role) return;
+        if (onboarding.step === 1 && !onboarding.goal) return;
+        onboarding.step = Math.min(2, onboarding.step + 1);
+        renderOnboarding();
+      }
+      break;
+    case 'onb-back':
+      if (onboarding) {
+        onboarding.step = Math.max(0, onboarding.step - 1);
+        renderOnboarding();
+      }
+      break;
+    case 'onb-edit':
+      if (onboarding) {
+        onboarding.step = Number(data.step) || 0;
+        renderOnboarding();
+      }
+      break;
+    case 'onb-finish':
+      finishOnboarding();
+      break;
+    case 'onb-close':
+      closeOnboardingEdit();
+      break;
+    default:
+      break;
+  }
+}
+
+function toggleIntake(user, reminder) {
+  const med = user.meds.find((item) => item.id === reminder.medId);
+  if (!med) return;
+  const day = dateKey();
+  const existing = user.intakes.find((entry) => entry.remId === reminder.id && entry.date === day);
+
+  if (existing) {
+    user.intakes = user.intakes.filter((entry) => entry !== existing);
+    med.qty += existing.qty || 1;
+    save();
+    renderView();
+    toast(`Отметка снята · ${med.qty} ${med.unit} в запасе`);
+    return;
+  }
+
+  const dose = reminder.dose || 1;
+  if (med.qty < dose) {
+    toast(`«${med.name}» закончился — пополните запас`);
+    openMedDetail(med.id);
+    return;
+  }
+
+  user.intakes.push({
+    id: uid(),
+    remId: reminder.id,
+    medId: med.id,
+    date: day,
+    time: reminder.time,
+    qty: dose,
+    at: new Date().toISOString()
+  });
+  med.qty = Math.max(0, med.qty - dose);
+  save();
+  renderView();
+  const left = med.qty;
+  const total = user.reminders.length;
+  const taken = takenToday(user).length;
+  toast(taken >= total ? 'Все приёмы на сегодня выполнены' : `Принято · осталось ${left} ${med.unit}`);
+}
+
+function saveDetailReminder(form) {
+  const user = me();
+  if (!user || !form) return;
+  const medId = form.dataset.med;
+  const time = form.elements.time.value;
+  if (!time) return;
+  if (user.reminders.some((reminder) => reminder.medId === medId && reminder.time === time)) {
+    toast('На это время уже есть напоминание');
+    return;
+  }
+  user.reminders.push({ id: uid(), medId, time, dose: 1 });
+  save();
+  refreshDetail(medId);
+  renderView();
+  toast('Напоминание добавлено');
+}
+
+document.addEventListener('click', (event) => {
+  const element = event.target.closest('[data-action]');
+  if (!element || element.disabled) return;
+  handleAction(element.dataset.action, element);
+});
+
+document.addEventListener('submit', (event) => {
+  const form = event.target;
+  if (!(form instanceof HTMLFormElement)) return;
+  if (form.id === 'auth-form') {
+    event.preventDefault();
+    submitAuth();
+  } else if (form.id === 'med-form') {
+    event.preventDefault();
+    saveMed();
+  } else if (form.id === 'place-form') {
+    event.preventDefault();
+    savePlace();
+  } else if (form.id === 'reminder-form') {
+    event.preventDefault();
+    saveReminder();
+  } else if (form.id === 'detail-reminder-form') {
+    event.preventDefault();
+    saveDetailReminder(form);
+  }
+});
+
+document.addEventListener('input', (event) => {
+  if (event.target.id === 'kit-search') {
+    kitQuery = event.target.value;
+    const user = me();
+    const list = $('#kit-list');
+    if (user && list) list.innerHTML = renderKitList(user);
+    const clear = $('.search-clear');
+    if (clear) clear.hidden = !kitQuery;
+  } else if (['auth-email', 'auth-pass', 'auth-name'].includes(event.target.id)) {
+    const error = $('#auth-error');
+    if (error) error.textContent = '';
+  }
+});
+
+document.addEventListener('change', (event) => {
+  if (event.target.id === 'onb-demo' && onboarding) {
+    onboarding.demo = event.target.checked;
+  }
+});
+
+document.addEventListener('keydown', (event) => {
+  const roleButton = event.target.closest('[data-action][role="button"]');
+  if (roleButton && (event.key === 'Enter' || event.key === ' ')) {
+    event.preventDefault();
+    roleButton.click();
+    return;
+  }
+
+  const scanner = $('#scanner');
+  if (event.key === 'Escape') {
+    if (scanner && !scanner.hidden) {
+      stopScanner();
+      return;
+    }
+    const sheet = $('#sheet-root .sheet.is-open');
+    if (sheet) {
+      closeSheet();
+      return;
+    }
+  }
+
+  if (event.key === 'Tab') {
+    const panel = $('#sheet-root .sheet.is-open .sheet__panel');
+    if (!panel) return;
+    const focusable = $$('button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [href]', panel)
+      .filter((node) => node.offsetParent !== null);
+    if (!focusable.length) return;
+    const first = focusable[0];
+    const last = focusable[focusable.length - 1];
+    if (event.shiftKey && document.activeElement === first) {
+      event.preventDefault();
+      last.focus();
+    } else if (!event.shiftKey && document.activeElement === last) {
+      event.preventDefault();
+      first.focus();
+    }
+  }
+});
+
+/* ============================================================
+   Boot
+   ============================================================ */
+function boot() {
+  const user = me();
+  if (user) {
+    if (!user.onboarded || !roleById(user.role) || !goalById(user.goal)) {
+      startOnboarding(user);
+    } else {
+      showApp();
+    }
+  } else {
+    authMode = state.users.length ? 'login' : 'register';
+    renderAuth();
+  }
+}
+
+boot();
+
+
+
+
+</script>
+</body>
+</html>
