@@ -1014,6 +1014,7 @@
   position: relative;
   width: 100%;
   max-width: 480px;
+  max-height: 91vh;
   max-height: 91dvh;
   padding: 8px 20px calc(22px + var(--safe-b));
   overflow-y: auto;
@@ -1074,7 +1075,7 @@
 .sheet__note strong { color: var(--ink); }
 
 /* Form controls */
-.field { display: block; margin-top: 13px; }
+.field { display: block; min-width: 0; margin-top: 13px; }
 .field__label {
   display: flex;
   align-items: center;
@@ -1089,6 +1090,9 @@
 .field__label .mono { font-size: 8px; letter-spacing: .06em; opacity: .75; }
 .field input, .field select {
   width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
   height: 49px;
   padding: 0 13px;
   border: 1px solid var(--line);
@@ -1113,8 +1117,13 @@
   background-position: right 12px center;
   background-size: 16px;
 }
-.field input[type="month"], .field input[type="time"] { font-family: var(--mono); font-size: 12px; }
-.field-row { display: grid; grid-template-columns: 1fr 1fr; gap: 9px; }
+.field input[type="month"], .field input[type="time"] {
+  display: block;
+  font-family: var(--mono);
+  font-size: 12px;
+}
+.field input::-webkit-date-and-time-value { min-width: 0; text-align: left; }
+.field-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; }
 .field-row .field { margin-top: 13px; }
 .form-error {
   min-height: 17px;
@@ -1726,18 +1735,49 @@
 .scanner__foot .btn { min-height: 48px; }
 .scanner__foot .btn + .btn { margin-top: 0; }
 .scanner__foot .btn--primary { color: var(--deep-3); }
+.receipt-media {
+  display: block;
+  width: 100%;
+  max-height: min(40vh, 320px);
+  object-fit: contain;
+  border-radius: 16px;
+  margin: 12px 0;
+}
+.receipt-capture { position: relative; margin-top: 8px; }
+.receipt-capture input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  cursor: pointer;
+}
+.receipt-capture:focus-within { outline: 2px solid var(--care); }
+#receipt-text {
+  display: block;
+  width: 100%;
+  padding: 10px 13px;
+  border: 1px solid var(--line);
+  border-radius: 13px;
+  color: var(--ink);
+  background: var(--card);
+  font: inherit;
+  resize: vertical;
+}
 .receipt-row {
   min-width: 0;
-  margin: 14px 0;
-  padding: 14px;
+  margin: 8px 0;
+  padding: 8px 12px 12px;
   border: 1px solid var(--line);
   border-radius: var(--radius-md);
   background: var(--card-2);
+  overflow-wrap: anywhere;
 }
-.receipt-row legend { padding: 0 5px; font-size: 12px; font-weight: 800; }
-.receipt-row .field-row { min-width: 0; }
-.receipt-row input, .receipt-row select { min-width: 0; }
-.receipt-row .btn { margin-top: 12px; }
+.receipt-row__actions { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.receipt-row__actions label { display: flex; align-items: center; gap: 6px; min-height: 44px; font-size: 12px; }
+.receipt-row__actions .btn { width: auto; min-height: 44px; }
+.receipt-row summary { cursor: pointer; font-size: 13px; }
+.receipt-row summary .form-hint { display: block; margin-top: 3px; }
 
 /* ============================================================
    Toast
