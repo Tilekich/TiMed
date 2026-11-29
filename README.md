@@ -2,6 +2,8 @@
 
 Локальный органайзер домашней аптечки для FMP / Demo Day. Помогает учитывать лекарства, остатки, сроки годности, места хранения и ежедневные отметки приёма. Не назначает лечение и не заменяет врача.
 
+**Приложение:** [timed-omega.vercel.app](https://timed-omega.vercel.app/) · **Код:** [GitHub — Tilekich/TiMed](https://github.com/Tilekich/TiMed)
+
 ## Возможности
 
 - Локальный профиль или гостевой режим, onboarding, вкладки «Сегодня», «Аптечка», «Хранение», «Ещё».
@@ -61,7 +63,7 @@ npm.cmd run dev
 
 ## Vercel
 
-Репозиторий подключён к проекту `timed` через GitHub Integration на бесплатном тарифе Hobby. Production branch — `main`; остальные ветки получают Preview Deployments при новых push. Настройки в `vercel.json` и проекте: Vite, `npm ci`, `npm run build`, `dist`, базовый путь `/` по умолчанию. Повторный деплой: `git push origin main` после нового коммита или **Deployments → Redeploy** в Vercel; локальный `vercel deploy` не используется. Для preview отправьте новый коммит в `development`. Из проекта не публикуются исходные документы, тесты и локальные файлы; публичным результатом является только `dist`. OCR-модели `rus` и `eng` загружаются с CDN при первом использовании.
+Репозиторий подключён к проекту `timed` через GitHub Integration на бесплатном тарифе Hobby. Production branch — `main`; остальные ветки получают Preview Deployments при новых push. Настройки в `vercel.json` и проекте: Vite, `npm ci`, `npm run build`, `dist`, базовый путь `/` по умолчанию. Повторный деплой: `git push origin main` после нового коммита или **Deployments → Redeploy** в Vercel; локальный `vercel deploy` не используется. Для preview отправьте новый коммит в `development`. SSO-защита production URL отключена для публичного доступа; не включайте платную парольную защиту. Из проекта не публикуются исходные документы, тесты и локальные файлы; публичным результатом является только `dist`. OCR-модели `rus` и `eng` загружаются с CDN при первом использовании.
 
 ## Источники и дальнейшая работа
 

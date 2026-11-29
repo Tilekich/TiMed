@@ -7,3 +7,4 @@ dist/
 .vercel/
 public/ocr/core/
 public/licenses/
+public/data/
