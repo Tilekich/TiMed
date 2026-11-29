@@ -4,7 +4,7 @@
 Build a frontend-only Vanilla JS/Vite MVP from `TiMed_original.html`, preserving the design and existing local data. No backend, invented medical data, or unverified claims of device testing. The complete assignment is in `docs/IMPLEMENTATION.md`.
 
 ## Current stage
-5/6 — testing and documentation. Work is not fully accepted: physical Android/iOS scanner and real pharmacy-receipt testing, verified catalog population and wider browser coverage remain. Branch `development`; baseline `2ce4040` before new local commits. Git executable is not on PATH; use `C:\Users\user\AppData\Local\Programs\Git\cmd\git.exe`.
+5/6 — testing and documentation. Work is not fully accepted: physical Android/iOS scanner and real pharmacy-receipt testing, verified catalog population and wider browser coverage remain. Branch `development`; audit/context commit `f2ff735` (baseline `2ce4040`). Git executable is not on PATH; use `C:\Users\user\AppData\Local\Programs\Git\cmd\git.exe`.
 
 ## Completed
 - Inspected repository: existing target files are empty; original HTML is 167 KB; `development` and `main` both point to `2ce4040`.
@@ -34,4 +34,4 @@ Build a frontend-only Vanilla JS/Vite MVP from `TiMed_original.html`, preserving
 - First DOCX extraction failed due to missing loaded compression assembly; loading it fixed the extraction. Initial parser test exposed JavaScript `\b` not matching Cyrillic; fixed and reran.
 
 ## Remaining / next
-Before committing, rerun checks after any final edit and record local commit hashes. Next: test with actual barcode and pharmacy receipt on HTTPS Android/iOS, populate `data/medications.json` using real sourced packaging, expand tests (browser workflows, storage failure, OCR exceptions, mobile widths, legacy migration), inspect camera resource cleanup on device and refine receipt parsing; further split `js/app.js` UI logic. Set up GitHub Pages only after permission to merge/push; no remote/push was used.
+Commit current implementation and then deployment documentation locally; record hashes. Next: test with actual barcode and pharmacy receipt on HTTPS Android/iOS, populate `data/medications.json` using real sourced packaging, expand tests (browser workflows, storage failure, OCR exceptions, mobile widths, legacy migration), inspect camera resource cleanup on device and refine receipt parsing; further split `js/app.js` UI logic. Set up GitHub Pages only after permission to merge/push; no remote/push was used.

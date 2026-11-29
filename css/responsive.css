@@ -1,0 +1,69 @@
+@media (min-width: 560px) {
+  body { padding: 18px 0; }
+  .app {
+    height: calc(100dvh - 36px);
+    border-radius: 32px;
+    border: 1px solid rgba(25, 90, 95, .12);
+    box-shadow: 0 40px 120px rgba(25, 90, 95, .2), 0 0 0 10px rgba(255, 252, 247, .32);
+  }
+  .hero, .page-head { border-radius: 0 0 30px 30px; }
+  .tabbar { bottom: calc(10px + var(--safe-b)); }
+  .sheet { padding-bottom: 16px; }
+  .sheet__panel { border-radius: 28px; max-height: calc(100dvh - 52px); padding-bottom: 24px; }
+  .toast { bottom: 106px; }
+  .scanner { top: 18px; bottom: 18px; height: auto; border-radius: 32px; overflow: hidden; }
+}
+
+@media (max-height: 720px) {
+  .auth {
+    align-items: flex-start;
+    padding-top: calc(16px + var(--safe-t));
+    padding-bottom: calc(14px + var(--safe-b));
+  }
+  .auth__brand { margin-bottom: 12px; }
+  .auth__logo {
+    width: 52px; height: 52px;
+    margin-bottom: 8px;
+    border-radius: 18px;
+  }
+  .auth__logo .icon { width: 27px; height: 27px; }
+  .auth__brand h1 { font-size: 26px; }
+  .auth__brand p { margin-top: 6px; font-size: 11px; }
+  .auth__card { padding: 14px; }
+  .segmented { margin-bottom: 10px; }
+  .segmented button { height: 34px; }
+  .auth .field { margin-top: 8px; }
+  .auth .field input { height: 42px; }
+  .auth__error { min-height: 15px; margin-top: 6px; }
+  .auth__submit { min-height: 44px; }
+  .auth__divider { margin: 10px 0 8px; }
+  .auth__note { margin-top: 10px; font-size: 9.5px; }
+}
+
+@media (max-width: 360px) {
+  .hero h1 { font-size: 25px; }
+  .hero__sub { font-size: 11.5px; }
+  .ring, .ring svg { width: 78px; height: 78px; }
+  .ring__value { font-size: 18px; }
+  .hero__stat b { font-size: 14px; }
+  .med-card__meta { gap: 3px 8px; }
+  .stock { width: 56px; }
+  .onb__content h1 { font-size: 26px; }
+}
+
+@media (hover: hover) {
+  .med-card:hover, .place-card:hover, .menu-item:hover, .dose:hover, .alert-card:hover {
+    box-shadow: var(--shadow-md);
+    border-color: rgba(18, 184, 176, .3);
+  }
+  .dose.is-done:hover { border-color: rgba(18, 184, 176, .2); box-shadow: none; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: .01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: .01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

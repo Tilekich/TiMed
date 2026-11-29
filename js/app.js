@@ -1,0 +1,2662 @@
+'use strict';
+import { readState, writeState, STORAGE_KEY, BACKUP_KEY, SCHEMA_VERSION } from './storage.js';
+import { monthEnd, validDate, escapeHtml } from './utils.js';
+import { findBarcode } from './catalog.js';
+import { validateMedication, filterMedications } from './medications.js';
+import { validatePlace, canDeletePlace } from './places.js';
+import { intakeChange } from './schedule.js';
+import { startBarcode, stopBarcode, barcodeCameras, decodeBarcodeFile, gs1Fields } from './barcode.js';
+import { capturePhoto, photoToBlob } from './camera.js';
+import { prepareReceiptImage, recognizeReceipt, cancelOcr } from './ocr.js';
+import { parseReceipt } from './receipt.js';
+import { hashPassword, findLocalProfile } from './profile.js';
+import { TABS, updateTabbar } from './navigation.js';
+
+/* ============================================================
+   TiMed MVP — локальный трекер домашней аптечки
+   Все данные хранятся в localStorage. Пароль хешируется
+   учебным (не криптографическим) способом — это демо-версия.
+   ============================================================ */
+
+const LOW_STOCK = 5;
+const EXPIRY_WINDOW = 60;
+const $ = (selector, root = document) => root.querySelector(selector);
+const $$ = (selector, root = document) => Array.from(root.querySelectorAll(selector));
+const E = escapeHtml;
+const ICON = (name, className = '') =>
+  `<svg class="icon ${className}" aria-hidden="true"><use href="#i-${name}"></use></svg>`;
+
+const UNITS = ['таб.', 'капс.', 'мл', 'шт.', 'капли', 'саше'];
+const MONTHS_SHORT = ['янв', 'фев', 'мар', 'апр', 'май', 'июн', 'июл', 'авг', 'сен', 'окт', 'ноя', 'дек'];
+const MONTHS_GENITIVE = ['января', 'февраля', 'марта', 'апреля', 'мая', 'июня', 'июля', 'августа', 'сентября', 'октября', 'ноября', 'декабря'];
+const WEEKDAYS = ['воскресенье', 'понедельник', 'вторник', 'среда', 'четверг', 'пятница', 'суббота'];
+
+const ROLES = [
+  { id: 'student', label: 'Студент', hint: 'Учёба, общежитие, дедлайны', icon: 'graduation' },
+  { id: 'parent', label: 'Родитель', hint: 'Забочусь о близких', icon: 'heart' },
+  { id: 'athlete', label: 'Спортсмен', hint: 'Тренировки и восстановление', icon: 'activity' },
+  { id: 'office', label: 'Офисный сотрудник', hint: 'Работа и ритм города', icon: 'briefcase' }
+];
+
+const GOALS = [
+  { id: 'remember', label: 'Не забывать принимать', hint: 'Расписание и напоминания', icon: 'alarm' },
+  { id: 'expiry', label: 'Следить за сроками', hint: 'Предупреждения заранее', icon: 'calendar' },
+  { id: 'places', label: 'Знать, где что лежит', hint: 'Порядок в каждом месте', icon: 'pin' },
+  { id: 'family', label: 'Учитывать семейные запасы', hint: 'Только локально на этом устройстве', icon: 'users' }
+];
+
+const PLACE_BLUEPRINTS = [
+  { name: 'Кухня', icon: 'kitchen', tone: 'teal' },
+  { name: 'Спальня', icon: 'bed', tone: 'sand' },
+  { name: 'Вузовский рюкзак', icon: 'backpack', tone: 'coral' },
+  { name: 'Холодильник', icon: 'fridge', tone: 'sky' }
+];
+const PLACE_TONES = ['teal', 'sand', 'coral', 'sky'];
+
+/* ============================================================
+   Utilities
+   ============================================================ */
+function uid() {
+  try {
+    if (window.crypto && typeof window.crypto.randomUUID === 'function') {
+      return window.crypto.randomUUID();
+    }
+  } catch (error) { /* fallthrough */ }
+  return 'id-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 9);
+}
+
+const pad = (value) => String(value).padStart(2, '0');
+const dateKey = (date = new Date()) =>
+  `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+const monthValue = (date = new Date()) =>
+  `${date.getFullYear()}-${pad(date.getMonth() + 1)}`;
+
+function addDays(date, days) {
+  const next = new Date(date);
+  next.setDate(next.getDate() + days);
+  return next;
+}
+function addMonths(date, months) {
+  const next = new Date(date);
+  next.setMonth(next.getMonth() + months);
+  return next;
+}
+function endOfMonth(month) {
+  if (!month) return '';
+  const [year, monthIndex] = month.split('-').map(Number);
+  if (!year || !monthIndex) return '';
+  const last = new Date(year, monthIndex, 0);
+  return dateKey(last);
+}
+function startOfDay(date = new Date()) {
+  const copy = new Date(date);
+  copy.setHours(0, 0, 0, 0);
+  return copy;
+}
+
+function daysLeft(exp) {
+  if (!exp) return 9999;
+  const parsed = new Date(`${exp}T23:59:59`);
+  if (Number.isNaN(parsed.getTime())) return 9999;
+  return (parsed.getTime() - Date.now()) / 86400000;
+}
+
+function fmtExpiry(exp) {
+  if (!exp) return 'без срока';
+  const parsed = new Date(`${exp}T12:00:00`);
+  if (Number.isNaN(parsed.getTime())) return 'без срока';
+  return `${MONTHS_SHORT[parsed.getMonth()]} ${parsed.getFullYear()}`;
+}
+
+function fmtShortDate(iso) {
+  const parsed = new Date(`${iso}T12:00:00`);
+  if (Number.isNaN(parsed.getTime())) return iso;
+  const now = new Date();
+  const base = `${parsed.getDate()} ${MONTHS_SHORT[parsed.getMonth()]}`;
+  return parsed.getFullYear() === now.getFullYear() ? base : `${base} ${parsed.getFullYear()}`;
+}
+
+function todayLabel() {
+  const date = new Date();
+  const weekday = WEEKDAYS[date.getDay()];
+  return `${weekday.charAt(0).toUpperCase()}${weekday.slice(1)}, ${date.getDate()} ${MONTHS_GENITIVE[date.getMonth()]}`;
+}
+
+function greeting() {
+  const hour = new Date().getHours();
+  if (hour < 5) return 'Доброй ночи';
+  if (hour < 12) return 'Доброе утро';
+  if (hour < 18) return 'Добрый день';
+  return 'Добрый вечер';
+}
+
+function plural(count, one, few, many) {
+  const value = Math.abs(Number(count)) % 100;
+  const last = value % 10;
+  if (value > 10 && value < 20) return many;
+  if (last === 1) return one;
+  if (last >= 2 && last <= 4) return few;
+  return many;
+}
+
+function lostDaysText(exp) {
+  if (!validDate(exp)) return 'срок не указан';
+  const left = Math.floor(daysLeft(exp));
+  if (left < 0) {
+    const days = Math.abs(left);
+    return `просрочен ${days} ${plural(days, 'день', 'дня', 'дней')} назад`;
+  }
+  if (left === 0) return 'истекает сегодня';
+  return `осталось ${left} ${plural(left, 'день', 'дня', 'дней')}`;
+}
+
+function firstName(name) {
+  const clean = String(name || '').trim();
+  return clean ? clean.split(/\s+/)[0] : 'друг';
+}
+function initials(name) {
+  const words = String(name || '').trim().split(/\s+/).filter(Boolean);
+  if (!words.length) return 'T';
+  return words.slice(0, 2).map((word) => word.charAt(0).toUpperCase()).join('');
+}
+
+const roleById = (id) => ROLES.find((role) => role.id === id) || null;
+const goalById = (id) => GOALS.find((goal) => goal.id === id) || null;
+
+function inferPlaceIcon(name) {
+  const value = String(name).toLowerCase();
+  if (/холод|фридж|мороз|морозил/.test(value)) return 'fridge';
+  if (/рюкзак|сумк|портфел/.test(value)) return 'backpack';
+  if (/кухн|стол|шкаф/.test(value)) return 'kitchen';
+  if (/спал|кроват|тумбоч/.test(value)) return 'bed';
+  if (/ванн|душ/.test(value)) return 'droplet';
+  if (/машин|авто/.test(value)) return 'box';
+  return 'box';
+}
+
+/* ============================================================
+   Storage / data model
+   ============================================================ */
+let storageUnavailable = false;
+let state = loadState();
+let lastSavedState = JSON.stringify(state);
+let currentTab = 'today';
+let kitFilter = 'all';
+let kitQuery = '';
+let authMode = 'login';
+let onboarding = null;
+let sheetHideTimer = null;
+let lastFocusedElement = null;
+let toastTimer = null;
+let scannerSession = 0;
+let scanHandled = false;
+let editingMedId = null;
+let pendingPlaceId = null;
+let receiptImage = null;
+let receiptPreviewUrl = null;
+let receiptRotation = 0;
+let receiptRows = [];
+let receiptSession = 0;
+let stopPhoto = null;
+
+function freshState() {
+  return { version: SCHEMA_VERSION, session: null, users: [] };
+}
+
+function makePlaces() {
+  return PLACE_BLUEPRINTS.map((place) => ({ ...place, id: uid() }));
+}
+
+function normalizeUser(raw) {
+  const user = raw && typeof raw === 'object' ? raw : {};
+  user.id = user.id || uid();
+  user.name = String(user.name || 'Пользователь');
+  user.email = String(user.email || '');
+  user.pass = String(user.pass || '');
+  user.guest = Boolean(user.guest);
+  user.role = roleById(user.role) ? user.role : null;
+  user.goal = goalById(user.goal) ? user.goal : null;
+  user.onboarded = Boolean(user.onboarded) || Boolean(user.role && user.goal);
+  user.createdAt = user.createdAt || new Date().toISOString();
+
+  if (!Array.isArray(user.places) || !user.places.length) {
+    user.places = makePlaces();
+  } else {
+    user.places = user.places.map((place, index) => {
+      if (typeof place === 'string') {
+        return {
+          id: uid(),
+          name: place,
+          icon: inferPlaceIcon(place),
+          tone: PLACE_TONES[index % PLACE_TONES.length]
+        };
+      }
+      return {
+        id: place.id || uid(),
+        name: String(place.name || 'Место'),
+        icon: place.icon || inferPlaceIcon(place.name),
+        tone: place.tone || PLACE_TONES[index % PLACE_TONES.length]
+      };
+    });
+  }
+
+  const placeById = (id, name) =>
+    user.places.find((place) => place.id === id) ||
+    user.places.find((place) => place.name === name) ||
+    user.places[0];
+
+  user.meds = Array.isArray(user.meds) ? user.meds.map((rawMed) => {
+    const place = placeById(rawMed.placeId, rawMed.place);
+    return {
+      id: rawMed.id || uid(),
+      name: String(rawMed.name || 'Лекарство'),
+      qty: Number.isFinite(Number(rawMed.qty)) ? Math.max(0, Number(rawMed.qty)) : 0,
+      unit: UNITS.includes(rawMed.unit) ? rawMed.unit : (rawMed.unit || 'шт.'),
+      exp: validDate(rawMed.exp) ? rawMed.exp : '',
+      ...(rawMed.barcode ? { barcode: String(rawMed.barcode) } : {}),
+      placeId: place ? place.id : '',
+      addedAt: rawMed.addedAt || new Date().toISOString()
+    };
+  }) : [];
+  const medIds = new Set(user.meds.map((med) => med.id));
+  const placeIds = new Set(user.places.map((place) => place.id));
+  user.meds.forEach((med) => {
+    if (!placeIds.has(med.placeId)) med.placeId = user.places[0]?.id || '';
+  });
+
+  user.reminders = Array.isArray(user.reminders) ? user.reminders
+    .map((reminder) => ({
+      id: reminder.id || uid(),
+      medId: reminder.medId || reminder.med || '',
+      time: /^\d{2}:\d{2}$/.test(reminder.time) ? reminder.time : '08:00',
+      dose: Number.isFinite(Number(reminder.dose)) && Number(reminder.dose) > 0 ? Number(reminder.dose) : 1
+    }))
+    .filter((reminder) => medIds.has(reminder.medId)) : [];
+
+  user.purchases = Array.isArray(user.purchases) ? user.purchases
+    .filter((entry) => entry && entry.date)
+    .map((entry) => ({
+      id: entry.id || uid(),
+      date: entry.date,
+      at: entry.at || new Date().toISOString(),
+      medId: entry.medId || '',
+      name: String(entry.name || 'Лекарство'),
+      qty: Math.max(0, Number(entry.qty) || 0),
+      unit: entry.unit || 'шт.',
+      kind: entry.kind || 'purchase'
+    })) : [];
+
+  user.intakes = Array.isArray(user.intakes) ? user.intakes
+    .filter((entry) => entry && entry.remId && entry.date)
+    .map((entry) => ({
+      id: entry.id || uid(),
+      remId: entry.remId,
+      medId: entry.medId || '',
+      date: entry.date,
+      time: entry.time || '08:00',
+      qty: Number.isFinite(Number(entry.qty)) && Number(entry.qty) > 0 ? Number(entry.qty) : 1,
+      at: entry.at || new Date().toISOString()
+    })) : [];
+
+  const cutoff = dateKey(addDays(new Date(), -120));
+  user.intakes = user.intakes.filter((entry) => entry.date >= cutoff);
+  user.settings = user.settings && typeof user.settings === 'object' ? user.settings : {};
+  return user;
+}
+
+function loadState() {
+  try {
+    const parsed = readState();
+    parsed.users = parsed.users.map(normalizeUser);
+    parsed.session = parsed.session && parsed.users.some((user) => user.id === parsed.session)
+      ? parsed.session
+      : null;
+    return { version: SCHEMA_VERSION, session: parsed.session, users: parsed.users };
+  } catch (error) {
+    console.warn('TiMed: не удалось прочитать данные', error);
+    // Never replace corrupt/inaccessible data with a successful write on this page load.
+    storageUnavailable = true;
+    return freshState();
+  }
+}
+
+function save() {
+  try {
+    if (storageUnavailable) throw new Error('Existing local data could not be read');
+    const current = me();
+    if (current) {
+      const cutoff = dateKey(addDays(new Date(), -120));
+      current.intakes = current.intakes.filter((entry) => entry.date >= cutoff);
+    }
+    writeState(state);
+    lastSavedState = JSON.stringify(state);
+    return true;
+  } catch (error) {
+    console.warn('TiMed: не удалось сохранить данные', error);
+    state = JSON.parse(lastSavedState);
+    toast('Не удалось сохранить данные на устройстве');
+    throw error;
+  }
+}
+
+function me() {
+  return state.users.find((user) => user.id === state.session) || null;
+}
+
+function findUserByEmail(email) {
+  return findLocalProfile(state.users, email);
+}
+
+function createUser({ name, email, password, guest = false }) {
+  const user = normalizeUser({
+    id: uid(),
+    name: name || (guest ? 'Гость' : 'Пользователь'),
+    email: email || `guest-${uid().slice(0, 6)}@timed.local`,
+    pass: hashPassword(password || uid()),
+    guest,
+    role: null,
+    goal: null,
+    onboarded: false,
+    createdAt: new Date().toISOString(),
+    meds: [],
+    reminders: [],
+    places: makePlaces(),
+    purchases: [],
+    intakes: []
+  });
+  state.users.push(user);
+  return user;
+}
+
+/* ============================================================
+   Derived medicine data
+   ============================================================ */
+function placeOf(user, med) {
+  return user.places.find((place) => place.id === med.placeId) || user.places[0] || null;
+}
+
+function statusOf(med) {
+  const left = daysLeft(med.exp);
+  if (left < 0) return { key: 'expired', label: 'Просрочен', tag: 'expired', left };
+  if (left <= EXPIRY_WINDOW) return { key: 'soon', label: 'Истекает', tag: 'soon', left };
+  if (med.qty <= LOW_STOCK) return { key: 'low', label: 'Мало', tag: 'low', left };
+  return { key: 'ok', label: 'В наличии', tag: 'ok', left };
+}
+
+function expiringMeds(user) {
+  return user.meds.filter((med) => daysLeft(med.exp) <= EXPIRY_WINDOW);
+}
+
+function lowStockMeds(user) {
+  return user.meds.filter((med) => med.qty <= LOW_STOCK);
+}
+
+function sortMeds(meds) {
+  const priority = { expired: 0, soon: 1, low: 2, ok: 3 };
+  return meds.slice().sort((a, b) => {
+    const sa = priority[statusOf(a).key];
+    const sb = priority[statusOf(b).key];
+    if (sa !== sb) return sa - sb;
+    if (a.name.localeCompare(b.name, 'ru')) return a.name.localeCompare(b.name, 'ru');
+    return 0;
+  });
+}
+
+function sortedReminders(user) {
+  return user.reminders.slice().sort((a, b) => a.time.localeCompare(b.time));
+}
+
+function isTaken(user, reminderId, day = dateKey()) {
+  return user.intakes.some((entry) => entry.remId === reminderId && entry.date === day);
+}
+
+function takenToday(user) {
+  const day = dateKey();
+  const reminders = new Set(user.reminders.map((reminder) => reminder.id));
+  return user.intakes.filter((entry) => entry.date === day && reminders.has(entry.remId));
+}
+
+function logPurchase(user, med, qty, kind) {
+  if (!med || !qty) return;
+  const day = dateKey();
+  const last = user.purchases[user.purchases.length - 1];
+  if (last && last.medId === med.id && last.kind === kind && last.date === day) {
+    last.qty += qty;
+    last.at = new Date().toISOString();
+    return;
+  }
+  user.purchases.push({
+    id: uid(),
+    date: day,
+    at: new Date().toISOString(),
+    medId: med.id,
+    name: med.name,
+    qty,
+    unit: med.unit,
+    kind
+  });
+}
+
+function seedDemo(user) {
+  if (!user || user.meds.length) return false;
+  if (!user.places.length) user.places = makePlaces();
+  const findPlace = (name) =>
+    user.places.find((place) => place.name === name) ||
+    user.places.find((place) => place.name.toLowerCase().includes(name.toLowerCase())) ||
+    user.places[0];
+  const kitchen = findPlace('Кухня');
+  const bedroom = findPlace('Спальня');
+  const backpack = findPlace('Вузовский рюкзак');
+  const fridge = findPlace('Холодильник');
+
+  const demo = [
+    { name: 'Парацетамол 500 мг', qty: 20, unit: 'таб.', exp: addDays(new Date(), 34), place: kitchen, buy: 3 },
+    { name: 'Ибупрофен 200 мг', qty: 4, unit: 'таб.', exp: addDays(new Date(), 260), place: bedroom, buy: 9 },
+    { name: 'Но-шпа', qty: 12, unit: 'таб.', exp: addDays(new Date(), -23), place: backpack, buy: 21 },
+    { name: 'Цитрамон', qty: 10, unit: 'таб.', exp: addDays(new Date(), 47), place: kitchen, buy: 14 },
+    { name: 'Спрей для носа', qty: 15, unit: 'мл', exp: addDays(new Date(), 56), place: fridge, buy: 6 },
+    { name: 'Пластыри водостойкие', qty: 6, unit: 'шт.', exp: addDays(new Date(), 700), place: backpack, buy: 30 },
+    { name: 'Активированный уголь', qty: 10, unit: 'таб.', exp: addDays(new Date(), 420), place: kitchen, buy: 40 },
+    { name: 'Витамин D3', qty: 30, unit: 'капс.', exp: addDays(new Date(), 520), place: kitchen, buy: 12 }
+  ];
+
+  demo.forEach((item) => {
+    const med = {
+      id: uid(),
+      name: item.name,
+      qty: item.qty,
+      unit: item.unit,
+      exp: dateKey(item.exp),
+      placeId: item.place ? item.place.id : '',
+      addedAt: addDays(new Date(), -item.buy).toISOString()
+    };
+    user.meds.push(med);
+    user.purchases.push({
+      id: uid(),
+      date: dateKey(addDays(new Date(), -item.buy)),
+      at: addDays(new Date(), -item.buy).toISOString(),
+      medId: med.id,
+      name: med.name,
+      qty: med.qty,
+      unit: med.unit,
+      kind: 'purchase'
+    });
+  });
+
+  const paracetamol = user.meds.find((med) => med.name.startsWith('Парацетамол'));
+  const ibuprofen = user.meds.find((med) => med.name.startsWith('Ибупрофен'));
+  const vitamin = user.meds.find((med) => med.name.startsWith('Витамин D3'));
+
+  const reminders = [
+    { med: paracetamol, time: '08:00' },
+    { med: paracetamol, time: '20:00' },
+    { med: vitamin, time: '09:00' },
+    { med: ibuprofen, time: '13:00' }
+  ].filter((item) => item.med);
+
+  reminders.forEach((item) => {
+    user.reminders.push({
+      id: uid(),
+      medId: item.med.id,
+      time: item.time,
+      dose: 1
+    });
+  });
+
+  const vitaminReminder = user.reminders.find((reminder) => reminder.medId === vitamin?.id);
+  if (vitaminReminder) {
+    user.intakes.push({
+      id: uid(),
+      remId: vitaminReminder.id,
+      medId: vitamin.id,
+      date: dateKey(),
+      time: '09:00',
+      qty: 1,
+      at: new Date().toISOString()
+    });
+    vitamin.qty = Math.max(0, vitamin.qty - 1);
+  }
+  return true;
+}
+
+/* ============================================================
+   Toast + bottom sheets
+   ============================================================ */
+function toast(message) {
+  const node = $('#toast');
+  if (!node) return;
+  node.textContent = message;
+  node.classList.add('is-visible');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => node.classList.remove('is-visible'), 2400);
+}
+
+function sheetHead(title, subtitle = '') {
+  return `<div class="sheet__head">
+    <div>
+      <h2>${E(title)}</h2>
+      ${subtitle ? `<p>${subtitle}</p>` : ''}
+    </div>
+    <button class="sheet__close" type="button" data-action="close-sheet" aria-label="Закрыть">
+      ${ICON('x')}
+    </button>
+  </div>`;
+}
+
+function openSheet(bodyHtml) {
+  const root = $('#sheet-root');
+  if (!root) return;
+  lastFocusedElement = document.activeElement;
+  clearTimeout(sheetHideTimer);
+
+  if (!root.querySelector('.sheet')) {
+    root.innerHTML = `<div class="sheet" role="presentation">
+      <div class="sheet__backdrop" data-action="close-sheet"></div>
+      <section class="sheet__panel" role="dialog" aria-modal="true" aria-label="Диалог">
+        <div class="sheet__handle"></div>
+        <div class="sheet__body">${bodyHtml}</div>
+      </section>
+    </div>`;
+    root.hidden = false;
+    requestAnimationFrame(() => {
+      requestAnimationFrame(() => {
+        const sheet = root.querySelector('.sheet');
+        if (sheet) sheet.classList.add('is-open');
+      });
+    });
+  } else {
+    const body = root.querySelector('.sheet__body');
+    const panel = root.querySelector('.sheet__panel');
+    if (body) body.innerHTML = bodyHtml;
+    if (panel) panel.scrollTop = 0;
+  }
+
+  setTimeout(() => {
+    const focusTarget = root.querySelector('input:not([type="hidden"]), select, textarea');
+    if (focusTarget) focusTarget.focus({ preventScroll: true });
+  }, 90);
+}
+
+function closeSheet(restoreFocus = true) {
+  const root = $('#sheet-root');
+  const sheet = root ? root.querySelector('.sheet') : null;
+  if (!root || !sheet) return;
+  cleanupReceipt();
+  sheet.classList.remove('is-open');
+  clearTimeout(sheetHideTimer);
+  sheetHideTimer = setTimeout(() => {
+    root.hidden = true;
+    root.innerHTML = '';
+    if (restoreFocus && lastFocusedElement && typeof lastFocusedElement.focus === 'function') {
+      lastFocusedElement.focus({ preventScroll: true });
+    }
+  }, 270);
+}
+
+/* ============================================================
+   Views
+   ============================================================ */
+function medIcon(med) {
+  const name = String(med.name).toLowerCase();
+  if (/спрей|капл|сироп|раствор|микстур/.test(name)) return 'bottle';
+  if (/пластыр|бинт|ват|шприц|маск/.test(name)) return 'box';
+  return 'pill';
+}
+
+function tagFor(med) {
+  const status = statusOf(med);
+  return `<span class="tag tag--${status.tag}">${status.label}</span>`;
+}
+
+function setTab(tab) {
+  if (!TABS.includes(tab)) return;
+  if (!$('#scanner')?.hidden) stopScanner();
+  cleanupReceipt();
+  currentTab = tab;
+  renderView();
+}
+
+function renderView() {
+  const view = $('#view');
+  const user = me();
+  if (!view || !user) return;
+
+  if (currentTab === 'kit') view.innerHTML = renderKit(user);
+  else if (currentTab === 'places') view.innerHTML = renderPlaces(user);
+  else if (currentTab === 'more') view.innerHTML = renderMore(user);
+  else view.innerHTML = renderToday(user);
+
+  view.scrollTop = 0;
+  view.classList.remove('is-entering');
+  void view.offsetWidth;
+  view.classList.add('is-entering');
+  updateTabbar(currentTab);
+}
+
+/* ------------------------- Today ------------------------- */
+function renderToday(user) {
+  const total = user.reminders.length;
+  const taken = takenToday(user).length;
+  const percent = total ? Math.round((taken / total) * 100) : 0;
+  const circumference = 219.91;
+  const offset = circumference * (1 - (total ? taken / total : 0));
+  const expiring = expiringMeds(user);
+  const remindersWithMeds = sortedReminders(user)
+    .map((reminder) => ({ reminder, med: user.meds.find((med) => med.id === reminder.medId) }))
+    .filter((item) => item.med);
+
+  let subtitle = 'Добавьте первый приём — и прогресс появится здесь.';
+  if (total && taken >= total) subtitle = 'Все приёмы на сегодня выполнены. Отличный ритм.';
+  else if (total) subtitle = `Осталось ${total - taken} из ${total}. Вы уже на верном пути.`;
+  else if (!user.meds.length) subtitle = 'Начните с одной упаковки — остальное TiMed подскажет.';
+
+  const alertNames = expiring.slice(0, 2).map((med) => med.name).join(', ');
+  const moreExpiring = Math.max(0, expiring.length - 2);
+
+  const nowMinutes = new Date().getHours() * 60 + new Date().getMinutes();
+  const pending = remindersWithMeds.filter(({ reminder }) => !isTaken(user, reminder.id));
+  const nextReminder = pending.find(({ reminder }) => {
+    const [hours, minutes] = reminder.time.split(':').map(Number);
+    return hours * 60 + minutes >= nowMinutes;
+  }) || pending[0] || null;
+
+  return `
+    <header class="hero">
+      <div class="hero__top">
+        <div class="brand brand--light">
+          <span class="brand__mark">${ICON('leaf')}</span>
+          <span>Ti<em>Med</em></span>
+        </div>
+        <span class="hero__date">${E(todayLabel())}</span>
+        <button class="avatar" type="button" data-action="tab" data-tab="more" aria-label="Открыть профиль">
+          ${E(initials(user.name))}
+        </button>
+      </div>
+
+      <div class="hero__body">
+        <div>
+          <p class="hero__eyebrow">${E(greeting())}</p>
+          <h1>${E(firstName(user.name))}, как вы?</h1>
+          <p class="hero__sub">${E(subtitle)}</p>
+        </div>
+        <div class="ring" role="img" aria-label="Принято ${taken} из ${total} приёмов сегодня">
+          <svg viewBox="0 0 86 86" aria-hidden="true">
+            <circle class="ring__track" cx="43" cy="43" r="35" fill="none" stroke-width="7"></circle>
+            <circle class="ring__bar" cx="43" cy="43" r="35" fill="none" stroke-width="7"
+              transform="rotate(-90 43 43)" style="--circ:${circumference};--offset:${offset.toFixed(2)}"></circle>
+          </svg>
+          <div class="ring__center">
+            <span class="ring__value">${total ? percent + '%' : '—'}</span>
+            <span class="ring__label">${total ? `${taken} из ${total}` : 'нет приёмов'}</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="hero__stats">
+        <div class="hero__stat"><b>${user.meds.length}</b><span>в аптечке</span></div>
+        <div class="hero__stat"><b>${expiring.length}</b><span>${plural(expiring.length, 'истекает', 'истекают', 'истекают')}</span></div>
+        <div class="hero__stat"><b>${user.places.length}</b><span>${plural(user.places.length, 'место', 'места', 'мест')}</span></div>
+      </div>
+    </header>
+
+    ${expiring.length ? `
+      <button class="alert-card in" type="button" data-action="go-kit" data-filter="soon" style="--i:0">
+        <span class="alert-card__icon">${ICON('alert')}</span>
+        <span class="alert-card__body">
+          <b>${expiring.length} ${plural(expiring.length, 'лекарство', 'лекарства', 'лекарств')} ${expiring.length === 1 ? 'требует' : 'требуют'} внимания</b>
+          <small>${E(alertNames)}${moreExpiring ? ` и ещё ${moreExpiring}` : ''} · срок истекает в ближайшие 60 дней</small>
+        </span>
+        ${ICON('chevron-right')}
+      </button>
+    ` : ''}
+
+    <section class="section">
+      <div class="section__head">
+        <h2>Расписание на сегодня</h2>
+        ${user.reminders.length ? `<button class="section__link" type="button" data-action="open-reminder-sheet">+ Приём</button>` : ''}
+      </div>
+
+      ${remindersWithMeds.length ? `
+        <div class="doses">
+          ${remindersWithMeds.map(({ reminder, med }, index) => {
+            const done = isTaken(user, reminder.id);
+            const isNext = nextReminder && nextReminder.reminder.id === reminder.id && !done;
+            const place = placeOf(user, med);
+            const empty = med.qty <= 0;
+            const flag = done ? 'принято' : (isNext ? 'следующий' : '');
+            return `
+              <button class="dose in${done ? ' is-done' : ''}${isNext ? ' is-next' : ''}${empty && !done ? ' is-empty' : ''}"
+                type="button" data-action="take" data-id="${E(reminder.id)}"
+                aria-pressed="${done}" style="--i:${index + 1}">
+                <span class="dose__time">${E(reminder.time)}${flag ? `<span class="dose__flag">${flag}</span>` : ''}</span>
+                <span class="dose__body">
+                  <span class="dose__title"><span>${E(med.name)}</span></span>
+                  <span class="dose__meta">${empty && !done ? 'Запас закончился' : `${reminder.dose} ${E(med.unit)}`} · ${E(place ? place.name : 'Без места')}</span>
+                </span>
+                <span class="dose__check">${ICON('check')}</span>
+              </button>
+            `;
+          }).join('')}
+        </div>
+      ` : `
+        <div class="schedule-empty in" style="--i:1">
+          <span class="schedule-empty__icon">${ICON(user.meds.length ? 'clock' : 'leaf')}</span>
+          <div><b>${user.meds.length ? 'Расписание пока пустое' : 'Начнём с первой упаковки'}</b>
+          <p>${user.meds.length ? 'Добавьте время приёма — и лекарство появится здесь.' : 'Добавьте лекарство вручную или отсканируйте упаковку.'}</p></div>
+          ${user.meds.length
+            ? `<button class="btn btn--ghost btn--sm" type="button" data-action="open-reminder-sheet">Добавить приём</button>`
+            : `<button class="btn btn--primary btn--sm" type="button" data-action="add-med">Добавить лекарство</button>
+               <button class="btn btn--ghost btn--sm" type="button" data-action="seed-demo">Загрузить примеры</button>`}
+        </div>
+      `}
+    </section>
+
+    <section class="section">
+      <div class="section__head">
+        <h2>Порядок в аптечке</h2>
+        <button class="section__link" type="button" data-action="tab" data-tab="places">Все места ${ICON('chevron-right')}</button>
+      </div>
+      <div class="places-mini">
+        ${user.places.slice(0, 3).map((place, index) => {
+          const count = user.meds.filter((med) => med.placeId === place.id).length;
+          return `<button class="places-mini__item in" type="button" data-action="open-place" data-id="${E(place.id)}" style="--i:${index + 1}">
+            <span class="places-mini__icon">${ICON(place.icon)}</span>
+            <span><b>${E(place.name)}</b><small>${count ? `${count} ${plural(count, 'препарат', 'препарата', 'препаратов')}` : 'пока пусто'}</small></span>
+          </button>`;
+        }).join('')}
+      </div>
+    </section>
+  `;
+}
+
+/* ------------------------- Kit ------------------------- */
+function renderKit(user) {
+  if (!user.meds.length) {
+    return `
+      <header class="page-head">
+        <div class="page-head__row">
+          <div>
+            <p class="page-head__eyebrow">Коллекция</p>
+            <h1>Аптечка</h1>
+            <p class="page-head__sub">Все лекарства, сроки и остатки</p>
+          </div>
+          <button class="icon-btn" type="button" data-action="add-med" aria-label="Добавить лекарство">${ICON('plus')}</button>
+        </div>
+      </header>
+      <div class="empty in">
+        <span class="empty__leaf">${ICON('leaf')}</span>
+        <h3>Аптечка пока пустая</h3>
+        <p>Добавьте первое лекарство или загрузите примеры — так проще познакомиться с TiMed.</p>
+        <button class="btn btn--primary" type="button" data-action="add-med">Добавить лекарство</button>
+        <button class="btn btn--ghost" type="button" data-action="seed-demo">Загрузить примеры</button>
+      </div>
+    `;
+  }
+
+  const counts = {
+    all: user.meds.length,
+    soon: expiringMeds(user).length,
+    low: lowStockMeds(user).length
+  };
+  const visibleCount = filteredMeds(user).length;
+  const filterMeta = {
+    all: ['Все', 'Все препараты'],
+    soon: ['Истекает', 'С истекающим сроком'],
+    low: ['Мало', 'Заканчиваются']
+  };
+  const activeMeta = filterMeta[kitFilter] || filterMeta.all;
+
+  return `
+    <header class="page-head">
+      <div class="page-head__row">
+        <div>
+          <p class="page-head__eyebrow">Коллекция</p>
+          <h1>Аптечка</h1>
+          <p class="page-head__sub"><strong>${user.meds.length}</strong> ${plural(user.meds.length, 'препарат', 'препарата', 'препаратов')} · ${expiringMeds(user).length} ${plural(expiringMeds(user).length, 'истекает', 'истекают', 'истекают')}</p>
+        </div>
+        <button class="icon-btn" type="button" data-action="add-med" aria-label="Добавить лекарство">${ICON('plus')}</button>
+      </div>
+    </header>
+
+    <div class="search-wrap">
+      ${ICON('search')}
+      <input class="search" id="kit-search" type="search" placeholder="Найти лекарство" value="${E(kitQuery)}"
+        autocomplete="off" aria-label="Поиск по названию лекарства">
+      <button class="search-clear" type="button" data-action="clear-search" aria-label="Очистить поиск" ${kitQuery ? '' : 'hidden'}>
+        ${ICON('x')}
+      </button>
+    </div>
+
+    <div class="filters" role="group" aria-label="Фильтр лекарств">
+      ${['all', 'soon', 'low'].map((key) => `
+        <button class="chip${key === 'soon' ? ' chip--soon' : (key === 'low' ? ' chip--low' : '')}${kitFilter === key ? ' is-active' : ''}"
+          type="button" data-action="filter" data-filter="${key}" aria-pressed="${kitFilter === key}">
+          ${filterMeta[key][0]} <span class="chip__count">${counts[key]}</span>
+        </button>
+      `).join('')}
+    </div>
+
+    <div class="kit-meta">
+      <span>${E(activeMeta[1])}</span>
+      <span class="mono" id="kit-count-label">${visibleCount} шт.</span>
+    </div>
+
+    <div class="med-list" id="kit-list">${renderKitList(user)}</div>
+  `;
+}
+
+function filteredMeds(user) {
+  let meds = filterMedications(user.meds, kitQuery);
+  if (kitFilter === 'soon') meds = meds.filter((med) => daysLeft(med.exp) <= EXPIRY_WINDOW);
+  if (kitFilter === 'low') meds = meds.filter((med) => med.qty <= LOW_STOCK);
+  return sortMeds(meds);
+}
+
+function renderKitList(user) {
+  const query = kitQuery.trim().toLowerCase();
+  const meds = filteredMeds(user);
+
+  const label = $('#kit-count-label');
+  if (label) label.textContent = `${meds.length} шт.`;
+
+  if (!meds.length) {
+    return `<div class="search-empty">
+      <b>${query ? 'Ничего не нашли' : 'Здесь пока пусто'}</b>
+      ${query ? `По запросу «${E(kitQuery.trim())}» лекарств нет.` : 'В этой категории лекарств нет.'}
+      <button class="btn btn--ghost btn--sm" type="button" data-action="reset-filters" style="margin:14px auto 0">Показать все</button>
+    </div>`;
+  }
+
+  return meds.map((med, index) => {
+    const status = statusOf(med);
+    const place = placeOf(user, med);
+    const stock = med.qty <= 0 ? 0 : Math.max(7, Math.min(100, (med.qty / 30) * 100));
+    return `
+      <article class="med-card in${status.key === 'low' ? ' is-low' : ''}${status.key === 'expired' ? ' is-expired' : ''}"
+        role="button" tabindex="0" data-action="open-med" data-id="${E(med.id)}" style="--i:${index}"
+        aria-label="${E(med.name)} — открыть карточку">
+        <span class="med-card__icon">${ICON(medIcon(med))}</span>
+        <div class="med-card__main">
+          <div class="med-card__top">
+            <h3>${E(med.name)}</h3>
+            ${tagFor(med)}
+          </div>
+          <div class="med-card__meta">
+            <span>${ICON('pill')}${med.qty} ${E(med.unit)}</span>
+            <span>${ICON('calendar')}до ${E(fmtExpiry(med.exp))}</span>
+          </div>
+          <div class="med-card__foot">
+            <span class="med-card__place">${ICON('pin')}${E(place ? place.name : 'Без места')}</span>
+            <span class="stock" aria-hidden="true"><span style="width:${stock}%"></span></span>
+          </div>
+        </div>
+      </article>
+    `;
+  }).join('');
+}
+
+/* ------------------------- Places ------------------------- */
+function renderPlaces(user) {
+  return `
+    <header class="page-head">
+      <div class="page-head__row">
+        <div>
+          <p class="page-head__eyebrow">География</p>
+          <h1>Места хранения</h1>
+          <p class="page-head__sub">${user.places.length} ${plural(user.places.length, 'место', 'места', 'мест')} · ${user.meds.length} ${plural(user.meds.length, 'препарат', 'препарата', 'препаратов')}</p>
+        </div>
+        <button class="icon-btn" type="button" data-action="add-place" aria-label="Добавить место">${ICON('plus')}</button>
+      </div>
+    </header>
+
+    <div class="places-grid">
+      ${user.places.map((place, index) => {
+        const count = user.meds.filter((med) => med.placeId === place.id).length;
+        const first = user.meds.find((med) => med.placeId === place.id);
+        const caption = count ? `${first ? first.name : ''}${count > 1 ? ` +${count - 1}` : ''}` : 'Пока пусто';
+        return `
+          <article class="place-card in" role="button" tabindex="0" data-tone="${E(place.tone)}"
+            data-action="open-place" data-id="${E(place.id)}" style="--i:${index}"
+            aria-label="${E(place.name)} — открыть место хранения">
+            <span class="place-card__icon">${ICON(place.icon)}</span>
+            <h3>${E(place.name)}</h3>
+            <p>${count} ${plural(count, 'препарат', 'препарата', 'препаратов')}</p>
+            <p class="place-card__names">${E(caption)}</p>
+          </article>
+        `;
+      }).join('')}
+      <button class="place-card place-card--add in" type="button" data-action="add-place" style="--i:${user.places.length}">
+        <span class="place-card__icon">${ICON('plus')}</span>
+        <span class="place-card__body"><b>Новое место</b><small>Добавить полку или сумку</small></span>
+      </button>
+    </div>
+  `;
+}
+
+/* ------------------------- More ------------------------- */
+function renderMore(user) {
+  const role = roleById(user.role);
+  const goal = goalById(user.goal);
+  const taken = takenToday(user).length;
+  const total = user.reminders.length;
+  const expiring = expiringMeds(user).length;
+
+  return `
+    <header class="page-head">
+      <div class="page-head__row">
+        <div>
+          <p class="page-head__eyebrow">Ещё</p>
+          <h1>Профиль</h1>
+          <p class="page-head__sub">Настройки, журнал и доступ для семьи</p>
+        </div>
+        <button class="icon-btn" type="button" data-action="edit-profile" aria-label="Изменить ответы опроса">${ICON('edit')}</button>
+      </div>
+    </header>
+
+    <section class="profile-card in">
+      <div class="profile-top">
+        <span class="avatar-lg">${E(initials(user.name))}</span>
+        <div>
+          <h1>${E(user.name)}</h1>
+          <p class="profile-card__mail">${user.guest ? 'Гостевой режим · данные только на устройстве' : E(user.email)}</p>
+          <span class="profile-badge">${user.guest ? 'Гостевой профиль' : 'Аккаунт TiMed'}</span>
+        </div>
+      </div>
+      <div class="answers">
+        <div class="answer">
+          <span>Кто вы</span>
+          <b>${E(role ? role.label : 'Не выбран')}</b>
+        </div>
+        <div class="answer">
+          <span>Главная цель</span>
+          <b>${E(goal ? goal.label : 'Не выбрана')}</b>
+        </div>
+      </div>
+      <button class="link-btn answers__edit" type="button" data-action="edit-profile">
+        Изменить ответы ${ICON('chevron-right')}
+      </button>
+    </section>
+
+    <div class="stats-row">
+      <div class="stat-card"><b>${user.meds.length}</b><span>препаратов</span></div>
+      <div class="stat-card"><b>${expiring}</b><span>истекает</span></div>
+      <div class="stat-card"><b>${taken}/${total}</b><span>приёмов сегодня</span></div>
+    </div>
+
+    <div class="menu">
+      <p class="menu__label">Данные и доступ</p>
+      <button class="menu-item" type="button" data-action="open-journal">
+        <span class="menu-item__icon">${ICON('book')}</span>
+        <span class="menu-item__body"><b>Журнал покупок</b><small>Покупки и пополнения запасов</small></span>
+        ${ICON('chevron-right')}
+      </button>
+      <button class="menu-item menu-item--accent" type="button" data-action="open-family">
+        <span class="menu-item__icon">${ICON('share')}</span>
+        <span class="menu-item__body"><b>Семейный доступ</b><small>Демо-ссылка для близких</small></span>
+        ${ICON('chevron-right')}
+      </button>
+      ${!user.meds.length ? `
+        <button class="menu-item" type="button" data-action="seed-demo">
+          <span class="menu-item__icon">${ICON('sparkles')}</span>
+          <span class="menu-item__body"><b>Загрузить примеры</b><small>Демо-аптечка для знакомства</small></span>
+          ${ICON('chevron-right')}
+        </button>
+      ` : ''}
+
+      <p class="menu__label">Аккаунт</p>
+      <button class="menu-item" type="button" data-action="switch-user">
+        <span class="menu-item__icon">${ICON('logout')}</span>
+        <span class="menu-item__body"><b>Сменить пользователя</b><small>Выйти из текущего профиля</small></span>
+        ${ICON('chevron-right')}
+      </button>
+      <button class="menu-item menu-item--danger" type="button" data-action="reset-all">
+        <span class="menu-item__icon">${ICON('trash')}</span>
+        <span class="menu-item__body"><b>Сбросить все данные</b><small>Удалить аккаунты, лекарства и настройки</small></span>
+        ${ICON('chevron-right')}
+      </button>
+    </div>
+
+    <p class="profile-footer">TiMed MVP · данные только на этом устройстве</p>
+  `;
+}
+
+/* ============================================================
+   Modals: add medicine, details, places, journal, family, reset
+   ============================================================ */
+function openAddChoice() {
+  openSheet(`
+    ${sheetHead('Что добавить?', 'Выберите способ — данные можно изменить позже')}
+    <button class="choice-card" type="button" data-action="scan-start" style="margin-top:0">
+      <span class="choice-card__icon">${ICON('camera')}</span>
+      <span class="choice-card__body"><b>Сканировать штрих-код</b><small>Проверенные данные подставятся при совпадении</small></span>
+      ${ICON('chevron-right')}
+    </button>
+    <button class="choice-card" type="button" data-action="receipt-open">
+      <span class="choice-card__icon">${ICON('camera')}</span>
+      <span class="choice-card__body"><b>Добавить по чеку</b><small>Фото, файл или текст чека — с проверкой перед сохранением</small></span>
+      ${ICON('chevron-right')}
+    </button>
+    <button class="choice-card" type="button" data-action="manual-add">
+      <span class="choice-card__icon">${ICON('edit')}</span>
+      <span class="choice-card__body"><b>Ввести вручную</b><small>Название, количество, срок и место</small></span>
+      ${ICON('chevron-right')}
+    </button>
+    <div class="sheet__note"><strong>Совет.</strong> Укажите срок годности сразу — TiMed напомнит за 60 дней до окончания.</div>
+  `);
+}
+
+function rememberBarcode(user, med) {
+  user.confirmedBarcodes = Array.isArray(user.confirmedBarcodes) ? user.confirmedBarcodes : [];
+  const index = user.confirmedBarcodes.findIndex((entry) => entry.barcode === med.barcode);
+  const record = { barcode: med.barcode, name: med.name, unit: med.unit, source: 'user-confirmed' };
+  if (index < 0) user.confirmedBarcodes.push(record);
+  else user.confirmedBarcodes[index] = record;
+}
+
+function openMedForm(medOrOptions = null, options = {}) {
+  const user = me();
+  if (!user) return;
+  const med = medOrOptions && medOrOptions.id ? medOrOptions : null;
+  const prefill = options || {};
+  editingMedId = med ? med.id : null;
+
+  const placeId = prefill.placeId || (med ? med.placeId : user.places[0]?.id) || '';
+  const name = prefill.name || (med ? med.name : '');
+  const qty = prefill.qty !== undefined ? prefill.qty : (med ? med.qty : '');
+  const unit = prefill.unit || (med ? med.unit : 'таб.');
+  const barcode = prefill.barcode || (med && med.barcode) || '';
+  const expMonth = prefill.exp
+    ? prefill.exp.slice(0, 7)
+    : (med && med.exp ? med.exp.slice(0, 7) : '');
+
+  openSheet(`
+    ${sheetHead(med ? 'Изменить лекарство' : 'Новое лекарство', med ? 'Обновите данные упаковки' : 'Заполните то, что указано на упаковке')}
+    <form id="med-form" novalidate>
+       <label class="field" style="margin-top:0"><span class="field__label">Штрих-код <span class="mono">НЕОБЯЗАТЕЛЬНО</span></span>
+         <input id="med-barcode" type="text" inputmode="numeric" value="${E(barcode)}" placeholder="Введите или сканируйте код" autocomplete="off"></label>
+       ${barcode ? '<label class="form-hint"><input id="remember-barcode" type="checkbox"> Запомнить подтверждённое соответствие кода и названия локально</label>' : ''}
+      <label class="field" style="margin-top:0">
+        <span class="field__label">Название <span class="mono">ОБЯЗАТЕЛЬНО</span></span>
+        <input id="med-name" name="name" type="text" value="${E(name)}" placeholder="Например, Ибупрофен 200 мг" maxlength="70" autocomplete="off">
+      </label>
+      <div class="field-row">
+        <label class="field">
+          <span class="field__label">Количество</span>
+          <input id="med-qty" name="qty" type="number" inputmode="decimal" min="0" step="1" value="${E(qty)}" placeholder="0">
+        </label>
+        <label class="field">
+          <span class="field__label">Единица</span>
+          <select id="med-unit" name="unit">
+            ${UNITS.map((item) => `<option value="${E(item)}"${item === unit ? ' selected' : ''}>${E(item)}</option>`).join('')}
+          </select>
+        </label>
+      </div>
+      <label class="field">
+        <span class="field__label">Срок годности</span>
+        <input id="med-exp" name="exp" type="month" value="${E(expMonth)}">
+      </label>
+      <label class="field">
+        <span class="field__label">Место хранения</span>
+        <select id="med-place" name="place">
+          ${user.places.map((place) => `<option value="${E(place.id)}"${place.id === placeId ? ' selected' : ''}>${E(place.name)}</option>`).join('')}
+        </select>
+      </label>
+      ${med ? '' : `
+        <label class="field">
+          <span class="field__label">Напоминание <span class="mono">НЕОБЯЗАТЕЛЬНО</span></span>
+          <input id="med-time" name="time" type="time" value="">
+        </label>
+        <p class="form-hint">Если оставить поле пустым, лекарство просто появится в аптечке.</p>
+      `}
+      <div class="form-error" id="med-error" role="alert"></div>
+      <button class="btn btn--primary" type="submit" style="margin-top:4px">
+        ${med ? 'Сохранить изменения' : 'Добавить в аптечку'}
+      </button>
+      <button class="btn btn--ghost" type="button" data-action="close-sheet">Отмена</button>
+    </form>
+  `);
+}
+
+function saveMed() {
+  const user = me();
+  const form = $('#med-form');
+  if (!user || !form) return;
+  const nameInput = $('#med-name');
+  const qtyInput = $('#med-qty');
+  const expInput = $('#med-exp');
+  const placeInput = $('#med-place');
+  const error = $('#med-error');
+  const name = nameInput.value.trim();
+  const qtyRaw = qtyInput.value.trim();
+  const qty = Number(qtyRaw);
+  const expMonth = expInput.value;
+  const placeId = placeInput.value;
+  const barcodeInput = $('#med-barcode');
+  const barcode = barcodeInput ? barcodeInput.value.trim() : '';
+
+  error.textContent = '';
+  const validation = validateMedication({ name, qty: qtyRaw, expMonth, placeId }, user.places);
+  if (validation) {
+    error.textContent = validation;
+    (name ? qtyRaw === '' ? qtyInput : expMonth ? placeInput : expInput : nameInput).focus();
+    return;
+  }
+
+  const exp = monthEnd(expMonth);
+  const editing = editingMedId ? user.meds.find((med) => med.id === editingMedId) : null;
+
+  if (editing) {
+    const previousQty = editing.qty;
+    editing.name = name;
+    editing.qty = qty;
+    editing.unit = $('#med-unit').value;
+    editing.exp = exp;
+    editing.placeId = placeId;
+    editing.barcode = barcode;
+    if (barcode && $('#remember-barcode')?.checked) rememberBarcode(user, editing);
+    if (qty > previousQty) logPurchase(user, editing, qty - previousQty, 'refill');
+    save();
+    closeSheet();
+    renderView();
+    toast('Карточка обновлена');
+    return;
+  }
+
+  const med = {
+    id: uid(),
+    name,
+    qty,
+    unit: $('#med-unit').value,
+    exp,
+    placeId,
+    ...(barcode ? { barcode } : {}),
+    addedAt: new Date().toISOString()
+  };
+  user.meds.push(med);
+  if (barcode && $('#remember-barcode')?.checked) rememberBarcode(user, med);
+  logPurchase(user, med, qty, 'purchase');
+
+  const timeInput = $('#med-time');
+  if (timeInput && timeInput.value) {
+    user.reminders.push({ id: uid(), medId: med.id, time: timeInput.value, dose: 1 });
+  }
+
+  save();
+  closeSheet();
+  currentTab = 'kit';
+  renderView();
+  toast(`«${med.name}» добавлено в аптечку`);
+}
+
+function medDetailBody(user, med) {
+  const status = statusOf(med);
+  const place = placeOf(user, med);
+  const reminders = sortedReminders(user).filter((reminder) => reminder.medId === med.id);
+  const now = new Date();
+  const nextHour = `${pad((now.getHours() + 1) % 24)}:00`;
+
+  return `
+    ${sheetHead(med.name, `${E(place ? place.name : 'Без места')} · до ${E(fmtExpiry(med.exp))}`)}
+    <div class="detail-tagline">
+      <span class="tag tag--${status.tag}">${status.label}</span>
+      <span>${E(lostDaysText(med.exp))}</span>
+    </div>
+
+    <div class="stepper">
+      <div class="stepper__value">
+        <b>${med.qty}</b>
+        <span>${E(med.unit)} в запасе</span>
+      </div>
+      <div class="stepper__controls">
+        <button class="step-btn" type="button" data-action="qty-dec" data-id="${E(med.id)}" aria-label="Уменьшить количество">${ICON('minus')}</button>
+        <button class="step-btn" type="button" data-action="qty-inc" data-id="${E(med.id)}" aria-label="Увеличить количество">${ICON('plus')}</button>
+      </div>
+    </div>
+
+    <div class="detail-grid">
+      <div class="info-tile">
+        <span>Срок годности</span>
+        <b>${E(fmtExpiry(med.exp))}</b>
+      </div>
+      <div class="info-tile">
+        <span>Место</span>
+        <b>${E(place ? place.name : 'Без места')}</b>
+      </div>
+    </div>
+
+    <div class="field" style="margin-top:16px">
+      <span class="field__label">Напоминания <span class="mono">${reminders.length ? reminders.length + ' шт.' : 'НЕТ'}</span></span>
+      ${reminders.length ? `
+        <div class="rem-list">
+          ${reminders.map((reminder) => `
+             <span class="rem">${E(reminder.time)} · ${E(reminder.dose)} ${E(med.unit)}
+              <button type="button" data-action="remove-reminder" data-id="${E(reminder.id)}" data-med="${E(med.id)}" aria-label="Удалить напоминание на ${E(reminder.time)}">${ICON('x')}</button>
+            </span>
+          `).join('')}
+        </div>
+      ` : '<p class="form-hint" style="margin-top:2px">Пока нет — добавьте время, чтобы приём появился в расписании.</p>'}
+    </div>
+
+    <form class="rem-add" id="detail-reminder-form" data-med="${E(med.id)}" novalidate>
+      <label class="field">
+        <span class="field__label">Добавить время</span>
+        <input type="time" name="time" value="${nextHour}" required>
+      </label>
+      <label class="field"><span class="field__label">Количество приёма (${E(med.unit)})</span>
+        <input type="number" name="dose" min="0.001" step="any" value="1" required></label>
+      <button class="btn btn--primary btn--sm" type="submit" style="min-height:49px">${ICON('plus')}</button>
+    </form>
+
+    <div class="detail-actions">
+      <button class="btn btn--ghost" type="button" data-action="edit-med" data-id="${E(med.id)}">
+        ${ICON('edit')} Изменить данные
+      </button>
+      <button class="btn btn--coral" type="button" data-action="delete-med" data-id="${E(med.id)}">
+        ${ICON('trash')} Удалить лекарство
+      </button>
+    </div>
+  `;
+}
+
+function openMedDetail(id) {
+  const user = me();
+  if (!user) return;
+  const med = user.meds.find((item) => item.id === id);
+  if (!med) return;
+  openSheet(medDetailBody(user, med));
+}
+
+function refreshDetail(id) {
+  const user = me();
+  if (!user) return;
+  const med = user.meds.find((item) => item.id === id);
+  const body = $('#sheet-root .sheet__body');
+  if (!med || !body) return;
+  body.innerHTML = medDetailBody(user, med);
+}
+
+function changeQty(id, delta) {
+  const user = me();
+  const med = user ? user.meds.find((item) => item.id === id) : null;
+  if (!med) return;
+  if (delta > 0) {
+    med.qty += delta;
+    logPurchase(user, med, delta, 'refill');
+    toast(`Запас пополнен: ${med.qty} ${med.unit}`);
+  } else {
+    med.qty = Math.max(0, med.qty + delta);
+  }
+  save();
+  refreshDetail(id);
+}
+
+function removeReminder(reminderId, medId) {
+  const user = me();
+  if (!user) return;
+  const med = user.meds.find((item) => item.id === medId);
+  if (med) {
+    const refund = user.intakes
+      .filter((entry) => entry.remId === reminderId && entry.date === dateKey())
+      .reduce((sum, entry) => sum + (entry.qty || 1), 0);
+    med.qty += refund;
+  }
+  user.reminders = user.reminders.filter((reminder) => reminder.id !== reminderId);
+  user.intakes = user.intakes.filter((entry) => entry.remId !== reminderId);
+  save();
+  refreshDetail(medId);
+  renderView();
+  toast('Напоминание удалено');
+}
+
+function openDeleteMedConfirm(id) {
+  const user = me();
+  const med = user ? user.meds.find((item) => item.id === id) : null;
+  if (!med) return;
+  openSheet(`
+    ${sheetHead('Удалить лекарство?', 'Это действие нельзя отменить')}
+    <div class="confirm-hero">${ICON('trash')}</div>
+    <p style="font-size:13px;line-height:1.5;color:var(--muted)">
+      «${E(med.name)}» исчезнет из аптечки, расписания и отметок приёма. Записи в журнале покупок останутся.
+    </p>
+    <div class="sheet__actions">
+      <button class="btn btn--danger" type="button" data-action="confirm-delete-med" data-id="${E(med.id)}">Да, удалить</button>
+      <button class="btn btn--ghost" type="button" data-action="close-sheet">Отмена</button>
+    </div>
+  `);
+}
+
+function deleteMed(id) {
+  const user = me();
+  if (!user) return;
+  const med = user.meds.find((item) => item.id === id);
+  if (!med) return;
+  user.meds = user.meds.filter((item) => item.id !== id);
+  user.reminders = user.reminders.filter((reminder) => reminder.medId !== id);
+  user.intakes = user.intakes.filter((entry) => entry.medId !== id);
+  save();
+  closeSheet();
+  renderView();
+  toast(`«${med.name}» удалено`);
+}
+
+function openReminderSheet() {
+  const user = me();
+  if (!user) return;
+  if (!user.meds.length) {
+    toast('Сначала добавьте лекарство');
+    openMedForm();
+    return;
+  }
+  const now = new Date();
+  const nextHour = `${pad((now.getHours() + 1) % 24)}:00`;
+  openSheet(`
+    ${sheetHead('Новое напоминание', 'Каждый день в выбранное время')}
+    <form id="reminder-form" novalidate>
+      <label class="field" style="margin-top:0">
+        <span class="field__label">Лекарство</span>
+        <select name="medId">
+          ${user.meds.map((med) => `<option value="${E(med.id)}">${E(med.name)}</option>`).join('')}
+        </select>
+      </label>
+      <label class="field">
+        <span class="field__label">Время приёма</span>
+        <input type="time" name="time" value="${nextHour}" required>
+      </label>
+      <label class="field"><span class="field__label">Количество учётных единиц за приём</span>
+        <input type="number" name="dose" min="0.001" step="any" value="1" required></label>
+      <div class="form-error" id="reminder-error" role="alert"></div>
+      <button class="btn btn--primary" type="submit">Добавить в расписание</button>
+    </form>
+  `);
+}
+
+function saveReminder() {
+  const user = me();
+  const form = $('#reminder-form');
+  if (!user || !form) return;
+  const medId = form.elements.medId.value;
+  const time = form.elements.time.value;
+  const dose = Number(form.elements.dose.value);
+  const error = $('#reminder-error');
+  error.textContent = '';
+  if (!time) {
+    error.textContent = 'Выберите время приёма';
+    return;
+  }
+  if (!Number.isFinite(dose) || dose <= 0) {
+    error.textContent = 'Укажите положительное количество приёма';
+    return;
+  }
+  if (user.reminders.some((reminder) => reminder.medId === medId && reminder.time === time)) {
+    error.textContent = 'На это время уже есть напоминание';
+    return;
+  }
+  user.reminders.push({ id: uid(), medId, time, dose });
+  save();
+  closeSheet();
+  renderView();
+  toast('Напоминание добавлено');
+}
+
+function openAddPlace(place = null) {
+  openSheet(`
+    ${sheetHead(place ? 'Изменить место' : 'Новое место', 'Где хранятся лекарства?')}
+    <form id="place-form" novalidate>
+      <input type="hidden" name="placeId" value="${E(place?.id || '')}">
+      <label class="field" style="margin-top:0">
+        <span class="field__label">Название места</span>
+        <input id="place-name" name="name" type="text" value="${E(place?.name || '')}" placeholder="Например, Рабочий стол" maxlength="40" autocomplete="off">
+      </label>
+      <p class="form-hint">Например: дача, машина, спортивная сумка или ящик на работе.</p>
+      <div class="form-error" id="place-error" role="alert"></div>
+      <button class="btn btn--primary" type="submit">Сохранить место</button>
+    </form>
+  `);
+}
+
+function savePlace() {
+  const user = me();
+  const form = $('#place-form');
+  if (!user || !form) return;
+  const input = $('#place-name');
+  const error = $('#place-error');
+  const name = input.value.trim();
+  const placeId = form.elements.placeId.value;
+  error.textContent = '';
+  const validation = validatePlace(name, user.places, placeId);
+  if (validation) {
+    error.textContent = validation;
+    input.focus();
+    return;
+  }
+  const existing = user.places.find((place) => place.id === placeId);
+  if (existing) existing.name = name;
+  else user.places.push({
+    id: uid(), name, icon: inferPlaceIcon(name),
+    tone: PLACE_TONES[user.places.length % PLACE_TONES.length]
+  });
+  save();
+  closeSheet();
+  currentTab = 'places';
+  renderView();
+  toast(`Место «${name}» добавлено`);
+}
+
+function openPlaceSheet(id) {
+  const user = me();
+  if (!user) return;
+  const place = user.places.find((item) => item.id === id);
+  if (!place) return;
+  const meds = sortMeds(user.meds.filter((med) => med.placeId === place.id));
+  openSheet(`
+    ${sheetHead(place.name, `${meds.length} ${plural(meds.length, 'препарат', 'препарата', 'препаратов')} в этом месте`)}
+    ${meds.length ? meds.map((med) => `
+      <button class="choice-card" type="button" data-action="open-med" data-id="${E(med.id)}" style="margin-top:0">
+        <span class="choice-card__icon">${ICON(medIcon(med))}</span>
+        <span class="choice-card__body">
+          <b>${E(med.name)}</b>
+          <small>${med.qty} ${E(med.unit)} · до ${E(fmtExpiry(med.exp))}</small>
+        </span>
+        ${ICON('chevron-right')}
+      </button>
+    `).join('') : `
+      <div class="search-empty" style="padding:22px 0">
+        <b>Здесь пока пусто</b>
+        Добавьте лекарство — и оно появится в этом месте.
+      </div>
+    `}
+    <div class="sheet__actions">
+      <button class="btn btn--primary" type="button" data-action="place-add-med" data-id="${E(place.id)}">
+        ${ICON('plus')} Добавить сюда
+      </button>
+      <button class="btn btn--ghost" type="button" data-action="place-edit" data-id="${E(place.id)}">Изменить название</button>
+      <button class="btn btn--ghost" type="button" data-action="place-delete" data-id="${E(place.id)}">Удалить место</button>
+    </div>
+  `);
+}
+
+function deletePlace(id) {
+  const user = me();
+  if (!user) return;
+  if (!canDeletePlace(user, id)) {
+    toast('Перенесите лекарства в другое место; последнее место удалить нельзя');
+    return;
+  }
+  const place = user.places.find((item) => item.id === id);
+  if (!place || !window.confirm(`Удалить пустое место «${place.name}»?`)) return;
+  user.places = user.places.filter((item) => item.id !== id);
+  save();
+  closeSheet();
+  renderView();
+  toast('Место удалено');
+}
+function openJournal() {
+  const user = me();
+  if (!user) return;
+  const entries = user.purchases.slice().sort((a, b) => String(b.at).localeCompare(String(a.at)));
+  const labels = { purchase: 'Покупка', refill: 'Пополнение', seed: 'Добавлено' };
+  const icons = { purchase: 'kit', refill: 'plus', seed: 'sparkles' };
+  openSheet(`
+    ${sheetHead('Журнал покупок', `${entries.length} ${plural(entries.length, 'запись', 'записи', 'записей')} о пополнениях`)}
+    ${entries.length ? `<div class="journal">
+      ${entries.map((entry) => `
+        <div class="journal__item">
+          <span class="journal__icon">${ICON(icons[entry.kind] || 'kit')}</span>
+          <div class="journal__body">
+            <b>${E(entry.name)}</b>
+            <small>${labels[entry.kind] || 'Пополнение'} · ${E(fmtShortDate(entry.date))}</small>
+          </div>
+          <span class="journal__qty journal__qty--plus">+${entry.qty} ${E(entry.unit)}</span>
+        </div>
+      `).join('')}
+    </div>` : `<div class="search-empty"><b>Журнал пока пуст</b>Он заполнится, когда вы добавите лекарство или пополните запас.</div>`}
+    <div class="sheet__note">Журнал хранится локально и помогает помнить, когда закончилась упаковка.</div>
+  `);
+}
+
+function openFamily() {
+  openSheet(`
+    ${sheetHead('Семейный доступ', 'Планируется в будущих версиях')}
+    <div class="family-illustration" aria-hidden="true">
+      <span>${ICON('users')}</span><span>${ICON('heart')}</span><span>${ICON('users')}</span>
+    </div>
+    <p style="font-size:12.5px;line-height:1.55;color:var(--muted)">
+      Сейчас данные хранятся только в этом браузере. Пригласительная ссылка и синхронизация не реализованы.
+    </p>
+  `);
+}
+
+function openResetConfirm() {
+  openSheet(`
+    ${sheetHead('Сбросить всё?', 'Это действие нельзя отменить')}
+    <div class="confirm-hero">${ICON('alert')}</div>
+    <p style="font-size:12.5px;line-height:1.55;color:var(--muted)">
+      Будут удалены все аккаунты, лекарства, напоминания, покупки и настройки на этом устройстве. Приложение начнётся с чистого листа.
+    </p>
+    <div class="sheet__actions">
+      <button class="btn btn--danger" type="button" data-action="confirm-reset">Да, удалить всё</button>
+      <button class="btn btn--ghost" type="button" data-action="close-sheet">Оставить как есть</button>
+    </div>
+  `);
+}
+
+function resetAll() {
+  try {
+    localStorage.removeItem(STORAGE_KEY);
+    localStorage.removeItem(BACKUP_KEY);
+  } catch (error) {
+    toast('Не удалось удалить данные на устройстве');
+    return;
+  }
+  state = freshState();
+  lastSavedState = JSON.stringify(state);
+  currentTab = 'today';
+  kitFilter = 'all';
+  kitQuery = '';
+  authMode = 'register';
+  onboarding = null;
+  editingMedId = null;
+  const root = $('#sheet-root');
+  if (root) {
+    root.hidden = true;
+    root.innerHTML = '';
+  }
+  const view = $('#view');
+  if (view) view.innerHTML = '';
+  renderAuth();
+  toast('Все данные удалены');
+}
+
+function switchUser() {
+  state.session = null;
+  authMode = 'login';
+  save();
+  closeSheet(false);
+  renderAuth();
+  toast('Вы вышли из профиля');
+}
+
+function loadDemo() {
+  const user = me();
+  if (!user) return;
+  if (user.meds.length) {
+    toast('В аптечке уже есть лекарства');
+    return;
+  }
+  if (seedDemo(user)) {
+    save();
+    currentTab = 'today';
+    kitFilter = 'all';
+    renderView();
+    toast('Примеры загружены — можно пробовать');
+  }
+}
+
+/* ============================================================
+   Auth
+   ============================================================ */
+function setAppInert(value) {
+  const app = $('#app');
+  if (!app) return;
+  app.inert = Boolean(value);
+  app.toggleAttribute('inert', Boolean(value));
+  if (value) app.setAttribute('aria-hidden', 'true');
+  else app.removeAttribute('aria-hidden');
+}
+
+function renderAuth() {
+  const auth = $('#auth');
+  const onboardingNode = $('#onboarding');
+  if (!auth) return;
+  if (onboardingNode) onboardingNode.hidden = true;
+  onboarding = null;
+  authMode = state.users.length ? authMode : 'register';
+  const isRegister = authMode === 'register';
+  setAppInert(true);
+  auth.hidden = false;
+
+  auth.innerHTML = `
+    <div class="auth__inner">
+      <div class="auth__brand">
+        <span class="auth__logo">${ICON('leaf')}</span>
+        <h1>Ti<em>Med</em></h1>
+        <p>Аптечка под контролем:<br>количество, места и сроки</p>
+      </div>
+
+      <div class="auth__card">
+        <div class="segmented" role="tablist" aria-label="Вход или регистрация">
+          <button class="${isRegister ? '' : 'is-active'}" type="button" role="tab"
+            aria-selected="${!isRegister}" data-action="auth-mode" data-mode="login">Вход</button>
+          <button class="${isRegister ? 'is-active' : ''}" type="button" role="tab"
+            aria-selected="${isRegister}" data-action="auth-mode" data-mode="register">Регистрация</button>
+        </div>
+
+        <form id="auth-form" novalidate>
+          ${isRegister ? `
+            <label class="field" style="margin-top:0">
+              <span class="field__label">Имя</span>
+              <input id="auth-name" name="name" type="text" autocomplete="name" placeholder="Как к вам обращаться?" maxlength="40">
+            </label>
+          ` : ''}
+          <label class="field" style="margin-top:${isRegister ? '11px' : '0'}">
+            <span class="field__label">Почта</span>
+            <input id="auth-email" name="email" type="email" autocomplete="email" placeholder="you@example.com">
+          </label>
+          <label class="field">
+            <span class="field__label">Пароль <span class="mono">МИНИМУМ 6 СИМВОЛОВ</span></span>
+            <span class="password-wrap">
+              <input id="auth-pass" name="password" type="password" autocomplete="${isRegister ? 'new-password' : 'current-password'}" placeholder="••••••">
+              <button class="password-toggle" type="button" data-action="toggle-password" aria-label="Показать пароль">
+                ${ICON('eye')}
+              </button>
+            </span>
+          </label>
+          <div class="auth__error" id="auth-error" role="alert"></div>
+          <button class="btn btn--primary auth__submit" type="submit">
+            ${isRegister ? 'Создать аккаунт' : 'Войти'}
+            ${ICON('arrow-right')}
+          </button>
+        </form>
+
+        <div class="auth__divider">или</div>
+        <button class="btn btn--ghost" type="button" data-action="auth-guest">
+          ${ICON('leaf')} Продолжить как гость
+        </button>
+      </div>
+
+      <p class="auth__note">
+        ${ICON('lock')}
+        <span>Данные и пароль остаются только на этом устройстве.<br>Это MVP без сервера и реальной синхронизации.</span>
+      </p>
+    </div>
+  `;
+}
+
+function switchAuthMode(mode) {
+  if (!['login', 'register'].includes(mode) || mode === authMode) return;
+  const email = $('#auth-email') ? $('#auth-email').value : '';
+  authMode = mode;
+  renderAuth();
+  const emailInput = $('#auth-email');
+  if (emailInput && email) emailInput.value = email;
+  const first = authMode === 'register' ? $('#auth-name') : $('#auth-email');
+  if (first) setTimeout(() => first.focus({ preventScroll: true }), 60);
+}
+
+function submitAuth() {
+  const error = $('#auth-error');
+  if (!error) return;
+  const isRegister = authMode === 'register';
+  const name = isRegister && $('#auth-name') ? $('#auth-name').value.trim() : '';
+  const email = $('#auth-email') ? $('#auth-email').value.trim().toLowerCase() : '';
+  const password = $('#auth-pass') ? $('#auth-pass').value : '';
+  const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+  error.textContent = '';
+  if (isRegister && name.length < 2) {
+    error.textContent = 'Введите имя — хотя бы 2 символа';
+    $('#auth-name').focus();
+    return;
+  }
+  if (!emailPattern.test(email)) {
+    error.textContent = 'Введите корректную почту';
+    $('#auth-email').focus();
+    return;
+  }
+  if (password.length < 6) {
+    error.textContent = 'Пароль должен содержать минимум 6 символов';
+    $('#auth-pass').focus();
+    return;
+  }
+
+  if (isRegister) {
+    if (findUserByEmail(email)) {
+      error.textContent = 'Эта почта уже зарегистрирована. Войдите в аккаунт.';
+      return;
+    }
+    const user = createUser({ name, email, password });
+    state.session = user.id;
+    save();
+    $('#auth').hidden = true;
+    startOnboarding(user);
+    return;
+  }
+
+  const user = findUserByEmail(email);
+  if (!user) {
+    error.textContent = 'Аккаунт не найден. Сначала зарегистрируйтесь.';
+    return;
+  }
+  if (user.pass !== hashPassword(password)) {
+    error.textContent = 'Неверный пароль. Попробуйте ещё раз.';
+    $('#auth-pass').select();
+    return;
+  }
+  state.session = user.id;
+  currentTab = 'today';
+  kitFilter = 'all';
+  kitQuery = '';
+  save();
+  $('#auth').hidden = true;
+  if (!user.onboarded || !roleById(user.role) || !goalById(user.goal)) startOnboarding(user);
+  else showApp();
+}
+
+function guestLogin() {
+  let guest = state.users.find((user) => user.guest);
+  if (!guest) {
+    guest = createUser({ name: 'Гость', email: '', password: uid(), guest: true });
+  }
+  state.session = guest.id;
+  currentTab = 'today';
+  kitFilter = 'all';
+  kitQuery = '';
+  save();
+  const auth = $('#auth');
+  if (auth) auth.hidden = true;
+  if (!guest.onboarded || !roleById(guest.role) || !goalById(guest.goal)) startOnboarding(guest);
+  else showApp();
+}
+
+/* ============================================================
+   Onboarding survey
+   ============================================================ */
+function startOnboarding(user, edit = false) {
+  if (!user) return;
+  onboarding = {
+    mode: edit ? 'edit' : 'new',
+    step: 0,
+    role: roleById(user.role) ? user.role : null,
+    goal: goalById(user.goal) ? user.goal : null,
+    demo: !edit
+  };
+  const auth = $('#auth');
+  if (auth) auth.hidden = true;
+  setAppInert(true);
+  renderOnboarding();
+}
+
+function onboardingOptions(items, selectedId, action) {
+  return items.map((item) => `
+    <button class="onb-option${selectedId === item.id ? ' is-selected' : ''}" type="button"
+      data-action="${action}" data-value="${item.id}" aria-pressed="${selectedId === item.id}">
+      <span class="onb-option__icon">${ICON(item.icon)}</span>
+      <b>${E(item.label)}</b>
+      <small>${E(item.hint)}</small>
+    </button>
+  `).join('');
+}
+
+function renderOnboarding() {
+  const node = $('#onboarding');
+  const user = me();
+  if (!node || !onboarding || !user) return;
+  const isEdit = onboarding.mode === 'edit';
+  const step = onboarding.step;
+  const selectedRole = roleById(onboarding.role);
+  const selectedGoal = goalById(onboarding.goal);
+
+  let content = '';
+  let foot = '';
+
+  if (step === 0) {
+    content = `
+      <span class="onb__eyebrow">Шаг 1 из 2 · знакомство</span>
+      <h1>Кто вы?</h1>
+      <p class="onb__sub">Подберём порядок экранов и подсказки под ваш ритм. Это займёт меньше минуты.</p>
+      <div class="onb__options" role="group" aria-label="Кто вы">
+        ${onboardingOptions(ROLES, onboarding.role, 'onb-role')}
+      </div>
+    `;
+    foot = `
+      <button class="btn btn--primary" type="button" data-action="onb-next" ${onboarding.role ? '' : 'disabled'}>
+        Дальше ${ICON('arrow-right')}
+      </button>
+      <p class="onb__hint">${onboarding.role ? 'Можно изменить позже в профиле' : 'Выберите один вариант, чтобы продолжить'}</p>
+    `;
+  } else if (step === 1) {
+    content = `
+      <button class="onb__back" type="button" data-action="onb-back">${ICON('arrow-left')} Назад</button>
+      <span class="onb__eyebrow">Шаг 2 из 2 · цель</span>
+      <h1>Что должно стать <span>проще?</span></h1>
+      <p class="onb__sub">Выберите главную цель — TiMed будет чаще показывать то, что важно именно вам.</p>
+      <div class="onb__options" role="group" aria-label="Главная цель">
+        ${onboardingOptions(GOALS, onboarding.goal, 'onb-goal')}
+      </div>
+    `;
+    foot = `
+      <button class="btn btn--primary" type="button" data-action="onb-next" ${onboarding.goal ? '' : 'disabled'}>
+        Готово ${ICON('arrow-right')}
+      </button>
+      <p class="onb__hint">${onboarding.goal ? 'Остался последний шаг' : 'Выберите одну цель, чтобы продолжить'}</p>
+    `;
+  } else {
+    content = `
+      <button class="onb__back" type="button" data-action="onb-back">${ICON('arrow-left')} Назад</button>
+      <span class="onb__eyebrow">${isEdit ? 'Профиль' : 'Всё готово'}</span>
+      <div class="onb-done-hero">${ICON('leaf')}</div>
+      <h1>${isEdit ? 'Проверьте ответы' : 'Аптечка готова <span>к старту</span>'}</h1>
+      <p class="onb__sub">${isEdit ? 'Обновите то, что изменилось. Остальные данные останутся на месте.' : `Приятно познакомиться, ${E(firstName(user.name))}. Вот что мы запомнили:`}</p>
+
+      <div class="onb-summary">
+        <div class="onb-summary__row">
+          <span class="onb-option__icon">${ICON(selectedRole ? selectedRole.icon : 'users')}</span>
+          <div class="onb-summary__body"><span>Кто вы</span><b>${E(selectedRole ? selectedRole.label : 'Не выбран')}</b></div>
+          <button class="onb-summary__edit" type="button" data-action="onb-edit" data-step="0" aria-label="Изменить ответ «Кто вы»">${ICON('edit')}</button>
+        </div>
+        <div class="onb-summary__row">
+          <span class="onb-option__icon">${ICON(selectedGoal ? selectedGoal.icon : 'sparkles')}</span>
+          <div class="onb-summary__body"><span>Главная цель</span><b>${E(selectedGoal ? selectedGoal.label : 'Не выбрана')}</b></div>
+          <button class="onb-summary__edit" type="button" data-action="onb-edit" data-step="1" aria-label="Изменить цель">${ICON('edit')}</button>
+        </div>
+      </div>
+
+      ${isEdit ? '' : `
+        <label class="switch">
+          <input type="checkbox" id="onb-demo" ${onboarding.demo ? 'checked' : ''}>
+          <span class="switch__track"></span>
+          <span class="switch__body"><b>Заполнить демо-аптечкой</b><small>8 лекарств, расписание и журнал для знакомства</small></span>
+        </label>
+      `}
+    `;
+    foot = `
+      <button class="btn btn--primary" type="button" data-action="onb-finish">
+        ${isEdit ? 'Сохранить ответы' : 'Открыть аптечку'} ${ICON('arrow-right')}
+      </button>
+      <p class="onb__hint">${isEdit ? 'Изменения сохранятся в профиле' : 'Всё можно изменить в разделе «Ещё»'}</p>
+    `;
+  }
+
+  node.hidden = false;
+  node.innerHTML = `
+    <div class="onb__inner">
+      <header class="onb__top">
+        <div class="brand">
+          <span class="brand__mark">${ICON('leaf')}</span>
+          <span>Ti<em>Med</em></span>
+        </div>
+        <div class="onb__steps" aria-hidden="true">
+          ${[0, 1, 2].map((index) => `<span class="onb__step${index < step ? ' is-done' : ''}${index === step ? ' is-current' : ''}"></span>`).join('')}
+        </div>
+        ${isEdit ? `<button class="icon-btn icon-btn--plain onb__close" type="button" data-action="onb-close" aria-label="Закрыть">${ICON('x')}</button>` : ''}
+      </header>
+      <div class="onb__content">${content}</div>
+      <footer class="onb__foot">${foot}</footer>
+    </div>
+  `;
+  node.scrollTop = 0;
+}
+
+function finishOnboarding() {
+  const user = me();
+  if (!user || !onboarding) return;
+  if (!onboarding.role || !onboarding.goal) {
+    onboarding.step = !onboarding.role ? 0 : 1;
+    renderOnboarding();
+    toast('Ответьте на оба вопроса');
+    return;
+  }
+  const wasEdit = onboarding.mode === 'edit';
+  const withDemo = !wasEdit && Boolean($('#onb-demo') ? $('#onb-demo').checked : onboarding.demo);
+  user.role = onboarding.role;
+  user.goal = onboarding.goal;
+  user.onboarded = true;
+  let seeded = false;
+  if (!wasEdit && withDemo) seeded = seedDemo(user);
+  save();
+  onboarding = null;
+  const node = $('#onboarding');
+  if (node) node.hidden = true;
+  currentTab = wasEdit ? 'more' : 'today';
+  kitFilter = 'all';
+  showApp();
+  toast(wasEdit ? 'Ответы профиля обновлены' : (seeded ? 'Добро пожаловать! Примеры уже внутри' : 'Добро пожаловать в TiMed'));
+}
+
+function closeOnboardingEdit() {
+  if (!onboarding || onboarding.mode !== 'edit') return;
+  onboarding = null;
+  const node = $('#onboarding');
+  if (node) node.hidden = true;
+  currentTab = 'more';
+  showApp();
+}
+
+function showApp() {
+  const user = me();
+  if (!user) {
+    renderAuth();
+    return;
+  }
+  const auth = $('#auth');
+  const onboardingNode = $('#onboarding');
+  if (auth) auth.hidden = true;
+  if (onboardingNode) onboardingNode.hidden = true;
+  setAppInert(false);
+  renderView();
+}
+
+/* Receipt images and text stay on this device. No medicine is saved until review. */
+function cleanupReceipt() {
+  receiptSession++;
+  if (stopPhoto) { stopPhoto(); stopPhoto = null; }
+  cancelOcr().catch(() => {});
+  if (receiptPreviewUrl) URL.revokeObjectURL(receiptPreviewUrl);
+  receiptPreviewUrl = null;
+  receiptImage = null;
+}
+
+function openReceipt() {
+  cleanupReceipt();
+  receiptRotation = 0;
+  receiptRows = [];
+  renderReceiptInput();
+}
+
+function renderReceiptInput() {
+  openSheet(`
+    ${sheetHead('Аптечный чек', 'Проверьте распознанные позиции перед добавлением')}
+    <label class="field"><span class="field__label">Фото из галереи</span>
+      <input id="receipt-file" type="file" accept="image/jpeg,image/png,image/webp"></label>
+    <button class="btn btn--ghost" type="button" data-action="receipt-camera">Открыть камеру</button>
+    <video id="receipt-video" autoplay playsinline muted hidden style="width:100%;border-radius:16px;margin:12px 0"></video>
+    <button class="btn btn--ghost" id="receipt-shot" type="button" data-action="receipt-shot" hidden>Сделать снимок</button>
+    <img id="receipt-preview" alt="Предпросмотр чека" hidden style="width:100%;border-radius:16px;margin:12px 0">
+    <button class="btn btn--ghost" id="receipt-rotate" type="button" data-action="receipt-rotate" hidden>Повернуть на 90°</button>
+    <button class="btn btn--primary" id="receipt-recognize" type="button" data-action="receipt-recognize" hidden>Распознать текст</button>
+    <p id="receipt-progress" class="form-hint" role="status"></p>
+    <label class="field"><span class="field__label">Или введите текст чека вручную</span>
+      <textarea id="receipt-text" rows="5" placeholder="Перепишите строки с лекарствами"></textarea></label>
+    <button class="btn btn--ghost" type="button" data-action="receipt-parse">Проверить текст</button>
+    <p class="form-hint">Фото обрабатывается в браузере. Модели OCR могут загружаться из интернета.</p>
+  `);
+  if (receiptImage) showReceiptPreview();
+}
+
+function showReceiptPreview() {
+  if (receiptPreviewUrl) URL.revokeObjectURL(receiptPreviewUrl);
+  receiptPreviewUrl = URL.createObjectURL(receiptImage);
+  const image = $('#receipt-preview');
+  if (!image) return;
+  image.src = receiptPreviewUrl;
+  image.hidden = false;
+  image.style.transform = `rotate(${receiptRotation}deg)`;
+  $('#receipt-recognize').hidden = false;
+  $('#receipt-rotate').hidden = false;
+}
+
+async function openReceiptCamera() {
+  const video = $('#receipt-video');
+  if (!video) return;
+  const session = receiptSession;
+  try {
+    stopScanner();
+    const release = await capturePhoto(video);
+    if (session !== receiptSession || !video.isConnected) { release(); return; }
+    stopPhoto = release;
+    video.hidden = false;
+    $('#receipt-shot').hidden = false;
+  } catch (error) {
+    $('#receipt-progress').textContent = `Камера недоступна: ${error.message}. Выберите файл или введите текст.`;
+  }
+}
+
+async function takeReceiptPhoto() {
+  try {
+    receiptImage = await photoToBlob($('#receipt-video'));
+    stopPhoto?.();
+    stopPhoto = null;
+    $('#receipt-video').hidden = true;
+    $('#receipt-shot').hidden = true;
+    showReceiptPreview();
+  } catch (error) {
+    $('#receipt-progress').textContent = error.message;
+  }
+}
+
+async function runReceiptOcr() {
+  if (!receiptImage) return;
+  const session = ++receiptSession;
+  const button = $('#receipt-recognize');
+  const status = $('#receipt-progress');
+  button.disabled = true;
+  status.textContent = 'Подготовка изображения…';
+  try {
+    const image = await prepareReceiptImage(receiptImage, receiptRotation);
+    const text = await recognizeReceipt(image, (stage, progress) => {
+      if (session === receiptSession && status.isConnected)
+        status.textContent = `${stage}: ${Math.round((progress || 0) * 100)}%`;
+    });
+    if (session !== receiptSession) return;
+    $('#receipt-text').value = text;
+    if (!text.trim()) {
+      status.textContent = 'Текст не распознан. Повторите фото или введите текст вручную.';
+      return;
+    }
+    reviewReceipt(text);
+  } catch (error) {
+    if (session === receiptSession && status.isConnected)
+      status.textContent = `Ошибка OCR: ${error.message || error}. Повторите или введите текст вручную.`;
+  } finally {
+    if (button.isConnected) button.disabled = false;
+  }
+}
+
+function reviewReceipt(text) {
+  receiptRows = parseReceipt(text);
+  if (!receiptRows.length) {
+    const status = $('#receipt-progress');
+    if (status) status.textContent = 'Товарные строки не найдены. Исправьте текст или добавьте строку вручную.';
+    receiptRows.push({ name: '', count: null, uncertain: true });
+  }
+  renderReceiptReview();
+}
+
+function receiptRowValues() {
+  const form = $('#receipt-review');
+  if (!form) return;
+  receiptRows = Array.from(form.querySelectorAll('[data-receipt-row]'), (row) => ({
+    name: row.querySelector('[name="name"]').value,
+    count: row.querySelector('[name="count"]').value,
+    qty: row.querySelector('[name="qty"]').value,
+    unit: row.querySelector('[name="unit"]').value,
+    expMonth: row.querySelector('[name="exp"]').value,
+    placeId: row.querySelector('[name="place"]').value,
+    target: row.querySelector('[name="target"]').value,
+    selected: row.querySelector('[name="selected"]').checked,
+  }));
+}
+
+function renderReceiptReview() {
+  const user = me();
+  if (!user) return;
+  openSheet(`
+    ${sheetHead('Проверьте чек', 'Неизвестные данные необходимо указать по упаковке')}
+    <form id="receipt-review" novalidate>
+      ${receiptRows.map((item, index) => `
+        <fieldset class="receipt-row" data-receipt-row>
+          <legend>Позиция ${index + 1}${item.uncertain ? ' · требуется проверка' : ''}</legend>
+          <label class="form-hint"><input type="checkbox" name="selected" ${item.selected !== false ? 'checked' : ''}> Добавить позицию</label>
+          ${item.raw ? `<p class="form-hint">Строка: ${E(item.raw)}</p>` : ''}
+          <label class="field"><span class="field__label">Название</span><input name="name" value="${E(item.name || '')}" required></label>
+          <div class="field-row">
+            <label class="field"><span class="field__label">Упаковок по чеку</span><input name="count" value="${E(item.count ?? '')}" type="number" min="1" placeholder="Не указано"></label>
+            <label class="field"><span class="field__label">Количество в запасе</span><input name="qty" value="${E(item.qty ?? '')}" type="number" min="0" step="any" placeholder="Укажите" required></label>
+          </div>
+          <div class="field-row">
+            <label class="field"><span class="field__label">Единица запаса</span><select name="unit">${UNITS.map((unit) =>
+              `<option value="${E(unit)}" ${unit === (item.unit || 'шт.') ? 'selected' : ''}>${E(unit)}</option>`).join('')}</select></label>
+            <label class="field"><span class="field__label">Срок годности</span><input name="exp" type="month" value="${E(item.expMonth || '')}" required></label>
+          </div>
+          <label class="field"><span class="field__label">Место</span><select name="place" required>
+            <option value="">Выберите место</option>${user.places.map((place) =>
+              `<option value="${E(place.id)}" ${place.id === item.placeId ? 'selected' : ''}>${E(place.name)}</option>`).join('')}
+          </select></label>
+          <label class="field"><span class="field__label">Повторная покупка</span><select name="target">
+            <option value="new">Новая партия</option>${user.meds.filter((med) =>
+              med.name.toLocaleLowerCase('ru') === String(item.name).trim().toLocaleLowerCase('ru')).map((med) =>
+              `<option value="${E(med.id)}" ${med.id === item.target ? 'selected' : ''}>Пополнить: ${E(med.name)} · до ${E(fmtExpiry(med.exp))}</option>`).join('')}
+          </select></label>
+          <button class="btn btn--ghost btn--sm" type="button" data-action="receipt-remove" data-index="${index}">Убрать строку</button>
+        </fieldset>`).join('')}
+      <div class="form-error" id="receipt-error" role="alert"></div>
+      <button class="btn btn--ghost" type="button" data-action="receipt-add-row">Добавить пропущенную позицию</button>
+      <button class="btn btn--primary" type="submit">Подтвердить и добавить выбранные</button>
+    </form>
+  `);
+}
+
+function confirmReceipt() {
+  receiptRowValues();
+  const user = me();
+  const chosen = receiptRows.filter((row) => row.selected);
+  const error = $('#receipt-error');
+  if (!chosen.length) { error.textContent = 'Выберите хотя бы одну позицию'; return; }
+  for (const [index, row] of chosen.entries()) {
+    const issue = validateMedication(row, user.places);
+    if (issue) { error.textContent = `Позиция ${index + 1}: ${issue}`; return; }
+    if (row.target !== 'new') {
+      const target = user.meds.find((med) => med.id === row.target);
+      if (!target || target.exp !== monthEnd(row.expMonth) || target.placeId !== row.placeId ||
+        target.unit !== row.unit || target.name.toLocaleLowerCase('ru') !== row.name.trim().toLocaleLowerCase('ru')) {
+        error.textContent = `Позиция ${index + 1}: для пополнения должны совпадать название, срок, место и единица. Иначе выберите новую партию.`;
+        return;
+      }
+    }
+  }
+  for (const row of chosen) {
+    const qty = Number(row.qty);
+    const target = user.meds.find((med) => med.id === row.target);
+    if (target) {
+      target.qty += qty;
+      logPurchase(user, target, qty, 'refill');
+    } else {
+      const med = { id: uid(), name: row.name.trim(), qty, unit: row.unit,
+        exp: monthEnd(row.expMonth), placeId: row.placeId, addedAt: new Date().toISOString() };
+      user.meds.push(med);
+      logPurchase(user, med, qty, 'purchase');
+    }
+  }
+  save();
+  closeSheet();
+  currentTab = 'kit';
+  renderView();
+  toast(`Добавлено позиций: ${chosen.length}`);
+}
+
+/* ============================================================
+   Scanner (real camera: html5-qrcode + native BarcodeDetector when available)
+   ============================================================ */
+function setScanStatus(text, kind) {
+  const status = $('#scanner-status');
+  if (!status) return;
+  status.textContent = text;
+  status.classList.toggle('is-error', kind === 'error');
+  status.classList.toggle('is-ok', kind === 'ok');
+}
+
+function scanErrorMessage(error) {
+  const text = String(error && (error.name || error.message) || error || '');
+  if (/NotAllowed|Permission|denied/i.test(text)) {
+    return 'Доступ к камере запрещён. Разрешите его в настройках браузера или введите вручную';
+  }
+  if (/NotFound|DevicesNotFound|no camera|Requested device not found/i.test(text)) {
+    return 'Камера не найдена. Введите данные вручную';
+  }
+  if (/NotReadable|TrackStart|in use/i.test(text)) {
+    return 'Камера занята другим приложением';
+  }
+  return 'Не удалось запустить камеру. Введите данные вручную';
+}
+
+async function releaseCamera() {
+  await stopBarcode();
+}
+
+async function startScanner(cameraId = '') {
+  const scanner = $('#scanner');
+  const frame = $('#scanner-frame');
+  if (!scanner) return;
+
+  scannerSession += 1;
+  const session = scannerSession;
+  scanHandled = false;
+  await releaseCamera();
+  if (session !== scannerSession) return;
+
+  scanner.hidden = false;
+  scanner.setAttribute('aria-hidden', 'false');
+  if (frame) frame.classList.remove('is-live');
+  setScanStatus('Запрос доступа к камере…');
+
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    setScanStatus('Камера доступна только по HTTPS. Введите данные вручную', 'error');
+    return;
+  }
+
+  try {
+    await startBarcode('reader', onScanSuccess, cameraId);
+    if (session !== scannerSession) {
+      await releaseCamera();
+      return;
+    }
+    if (frame) frame.classList.add('is-live');
+    setScanStatus('Сканируйте штрих-код');
+    const select = $('#scanner-camera');
+    try {
+      const cameras = await barcodeCameras();
+      if (select && session === scannerSession) {
+        select.innerHTML = `<option value="">Задняя камера</option>${cameras.map((camera) =>
+          `<option value="${E(camera.id)}"${camera.id === cameraId ? ' selected' : ''}>${E(camera.label)}</option>`).join('')}`;
+      }
+    } catch { /* Device enumeration is optional. */ }
+  } catch (error) {
+    if (session !== scannerSession) return;
+    setScanStatus(scanErrorMessage(error), 'error');
+  }
+}
+
+function stopScanner() {
+  scannerSession += 1;
+  const scanner = $('#scanner');
+  const frame = $('#scanner-frame');
+  if (frame) frame.classList.remove('is-live');
+  if (scanner) {
+    scanner.hidden = true;
+    scanner.setAttribute('aria-hidden', 'true');
+  }
+  releaseCamera().catch(() => {});
+}
+
+function onScanSuccess(decodedText, result) {
+  if (scanHandled) return;
+  const code = String(decodedText || '').trim();
+  if (!code) return;
+  const format = String(result?.result?.format?.formatName || '');
+  const gs1 = gs1Fields(code);
+  if (format === 'QR_CODE' && !gs1) {
+    setScanStatus('Произвольный QR-код не является данными о лекарстве. Сканируйте штрихкод или введите данные вручную', 'error');
+    return;
+  }
+  scanHandled = true;
+
+  if (navigator.vibrate) navigator.vibrate(200);
+  setScanStatus('Код считан', 'ok');
+  stopScanner();
+
+  const user = me();
+  if (!user) return;
+
+  // Если такой код уже встречался в аптечке — подставляем данные из прошлой карточки
+  const lookup = gs1?.gtin || code;
+  const known = findBarcode(lookup, user.meds, user.confirmedBarcodes || []);
+  const prefill = { barcode: lookup };
+  if (known) {
+    prefill.name = known.name;
+    prefill.unit = known.unit;
+    if (known.placeId) prefill.placeId = known.placeId;
+    toast('Нашли в аптечке: ' + known.name);
+  } else {
+    toast('Код считан. Укажите название');
+  }
+  openMedForm(null, prefill);
+}
+
+document.addEventListener('visibilitychange', () => {
+  const scanner = $('#scanner');
+  if (document.hidden && scanner && !scanner.hidden) stopScanner();
+});
+window.addEventListener('pagehide', () => { releaseCamera().catch(() => {}); });
+
+/* ============================================================
+   Event handling
+   ============================================================ */
+function handleAction(action, element) {
+  const data = element.dataset;
+  switch (action) {
+    case 'tab':
+      setTab(data.tab);
+      break;
+    case 'go-kit':
+      kitFilter = data.filter || 'all';
+      kitQuery = '';
+      setTab('kit');
+      break;
+    case 'filter':
+      kitFilter = data.filter || 'all';
+      renderView();
+      break;
+    case 'clear-search':
+      kitQuery = '';
+      renderView();
+      setTimeout(() => {
+        const search = $('#kit-search');
+        if (search) search.focus({ preventScroll: true });
+      }, 50);
+      break;
+    case 'reset-filters':
+      kitQuery = '';
+      kitFilter = 'all';
+      renderView();
+      break;
+    case 'add-med':
+      openAddChoice();
+      break;
+    case 'manual-add':
+      openMedForm();
+      break;
+    case 'receipt-open':
+      openReceipt();
+      break;
+    case 'receipt-camera':
+      openReceiptCamera();
+      break;
+    case 'receipt-shot':
+      takeReceiptPhoto();
+      break;
+    case 'receipt-rotate':
+      receiptRotation = (receiptRotation + 90) % 360;
+      if ($('#receipt-preview')) $('#receipt-preview').style.transform = `rotate(${receiptRotation}deg)`;
+      break;
+    case 'receipt-recognize':
+      runReceiptOcr();
+      break;
+    case 'receipt-parse':
+      reviewReceipt($('#receipt-text')?.value || '');
+      break;
+    case 'receipt-add-row':
+      receiptRowValues();
+      receiptRows.push({ name: '', count: null, selected: true, uncertain: true });
+      renderReceiptReview();
+      break;
+    case 'receipt-remove':
+      receiptRowValues();
+      receiptRows.splice(Number(data.index), 1);
+      renderReceiptReview();
+      break;
+    case 'scan-start':
+      closeSheet(false);
+      startScanner();
+      break;
+    case 'scan-manual':
+      stopScanner();
+      openMedForm();
+      break;
+    case 'scan-retry':
+      startScanner($('#scanner-camera')?.value || '');
+      break;
+    case 'scan-cancel':
+      stopScanner();
+      break;
+    case 'open-med':
+      openMedDetail(data.id);
+      break;
+    case 'qty-inc':
+      changeQty(data.id, 1);
+      break;
+    case 'qty-dec':
+      changeQty(data.id, -1);
+      break;
+    case 'remove-reminder':
+      removeReminder(data.id, data.med);
+      break;
+    case 'edit-med': {
+      const user = me();
+      const med = user ? user.meds.find((item) => item.id === data.id) : null;
+      if (med) openMedForm(med);
+      break;
+    }
+    case 'delete-med':
+      openDeleteMedConfirm(data.id);
+      break;
+    case 'confirm-delete-med':
+      deleteMed(data.id);
+      break;
+    case 'add-place':
+      openAddPlace();
+      break;
+    case 'open-place':
+      openPlaceSheet(data.id);
+      break;
+    case 'place-edit':
+      openAddPlace(me()?.places.find((place) => place.id === data.id));
+      break;
+    case 'place-delete':
+      deletePlace(data.id);
+      break;
+    case 'place-add-med':
+      openMedForm(null, { placeId: data.id });
+      break;
+    case 'open-journal':
+      openJournal();
+      break;
+    case 'open-family':
+      openFamily();
+      break;
+    case 'reset-all':
+      openResetConfirm();
+      break;
+    case 'confirm-reset':
+      resetAll();
+      break;
+    case 'switch-user':
+      switchUser();
+      break;
+    case 'edit-profile':
+      startOnboarding(me(), true);
+      break;
+    case 'seed-demo':
+      loadDemo();
+      break;
+    case 'open-reminder-sheet':
+      openReminderSheet();
+      break;
+    case 'close-sheet':
+      closeSheet();
+      break;
+    case 'take': {
+      const user = me();
+      const reminder = user ? user.reminders.find((item) => item.id === data.id) : null;
+      if (user && reminder) toggleIntake(user, reminder);
+      break;
+    }
+    case 'auth-mode':
+      switchAuthMode(data.mode);
+      break;
+    case 'toggle-password': {
+      const input = $('#auth-pass');
+      if (!input) break;
+      const isPassword = input.type === 'password';
+      input.type = isPassword ? 'text' : 'password';
+      element.innerHTML = ICON(isPassword ? 'eye-off' : 'eye');
+      element.setAttribute('aria-label', isPassword ? 'Скрыть пароль' : 'Показать пароль');
+      break;
+    }
+    case 'auth-guest':
+      guestLogin();
+      break;
+    case 'onb-role':
+      if (onboarding) {
+        onboarding.role = data.value;
+        renderOnboarding();
+      }
+      break;
+    case 'onb-goal':
+      if (onboarding) {
+        onboarding.goal = data.value;
+        renderOnboarding();
+      }
+      break;
+    case 'onb-next':
+      if (onboarding) {
+        if (onboarding.step === 0 && !onboarding.role) return;
+        if (onboarding.step === 1 && !onboarding.goal) return;
+        onboarding.step = Math.min(2, onboarding.step + 1);
+        renderOnboarding();
+      }
+      break;
+    case 'onb-back':
+      if (onboarding) {
+        onboarding.step = Math.max(0, onboarding.step - 1);
+        renderOnboarding();
+      }
+      break;
+    case 'onb-edit':
+      if (onboarding) {
+        onboarding.step = Number(data.step) || 0;
+        renderOnboarding();
+      }
+      break;
+    case 'onb-finish':
+      finishOnboarding();
+      break;
+    case 'onb-close':
+      closeOnboardingEdit();
+      break;
+    default:
+      break;
+  }
+}
+
+function toggleIntake(user, reminder) {
+  const med = user.meds.find((item) => item.id === reminder.medId);
+  if (!med) return;
+  const result = intakeChange(user, reminder, dateKey(), () =>
+    window.confirm('Срок хранения этой записи истёк. Отметить приём всё равно? Это не медицинская рекомендация.'));
+  if (result.error) {
+    toast(result.error);
+    return;
+  }
+  save();
+  renderView();
+  if (result.canceled) {
+    toast(`Отметка снята · ${med.qty} ${med.unit} в запасе`);
+    return;
+  }
+  const total = user.reminders.length;
+  const taken = takenToday(user).length;
+  toast(taken >= total ? 'Все приёмы на сегодня выполнены' : `Принято · осталось ${med.qty} ${med.unit}`);
+}
+
+function saveDetailReminder(form) {
+  const user = me();
+  if (!user || !form) return;
+  const medId = form.dataset.med;
+  const time = form.elements.time.value;
+  const dose = Number(form.elements.dose.value);
+  if (!time) return;
+  if (!Number.isFinite(dose) || dose <= 0) {
+    toast('Укажите положительное количество приёма');
+    return;
+  }
+  if (user.reminders.some((reminder) => reminder.medId === medId && reminder.time === time)) {
+    toast('На это время уже есть напоминание');
+    return;
+  }
+  user.reminders.push({ id: uid(), medId, time, dose });
+  save();
+  refreshDetail(medId);
+  renderView();
+  toast('Напоминание добавлено');
+}
+
+document.addEventListener('click', (event) => {
+  const element = event.target.closest('[data-action]');
+  if (!element || element.disabled) return;
+  try {
+    handleAction(element.dataset.action, element);
+  } catch (error) {
+    console.warn('TiMed: действие не завершено', error);
+  }
+});
+
+document.addEventListener('submit', (event) => {
+  const form = event.target;
+  if (!(form instanceof HTMLFormElement)) return;
+  try {
+  if (form.id === 'auth-form') {
+    event.preventDefault();
+    submitAuth();
+  } else if (form.id === 'med-form') {
+    event.preventDefault();
+    saveMed();
+  } else if (form.id === 'place-form') {
+    event.preventDefault();
+    savePlace();
+  } else if (form.id === 'reminder-form') {
+    event.preventDefault();
+    saveReminder();
+  } else if (form.id === 'detail-reminder-form') {
+    event.preventDefault();
+    saveDetailReminder(form);
+  } else if (form.id === 'receipt-review') {
+    event.preventDefault();
+    confirmReceipt();
+  }
+  } catch (error) {
+    event.preventDefault();
+    console.warn('TiMed: форма не сохранена', error);
+  }
+});
+
+document.addEventListener('input', (event) => {
+  if (event.target.id === 'kit-search') {
+    kitQuery = event.target.value;
+    const user = me();
+    const list = $('#kit-list');
+    if (user && list) list.innerHTML = renderKitList(user);
+    const clear = $('.search-clear');
+    if (clear) clear.hidden = !kitQuery;
+  } else if (['auth-email', 'auth-pass', 'auth-name'].includes(event.target.id)) {
+    const error = $('#auth-error');
+    if (error) error.textContent = '';
+  }
+});
+
+document.addEventListener('change', (event) => {
+  if (event.target.id === 'onb-demo' && onboarding) {
+    onboarding.demo = event.target.checked;
+  } else if (event.target.id === 'scanner-camera' && event.target.value) {
+    startScanner(event.target.value);
+  } else if (event.target.id === 'scanner-file' && event.target.files?.[0]) {
+    const file = event.target.files[0];
+    stopScanner();
+    const scanner = $('#scanner');
+    scanner.hidden = false;
+    setScanStatus('Читаем код на фото…');
+    releaseCamera().then(() => decodeBarcodeFile('reader', file)).then((result) =>
+      onScanSuccess(result.decodedText, { result })).catch((error) =>
+      setScanStatus(`Код на фото не найден: ${scanErrorMessage(error)}`, 'error'));
+    event.target.value = '';
+  } else if (event.target.id === 'receipt-file' && event.target.files?.[0]) {
+    const file = event.target.files[0];
+    const status = $('#receipt-progress');
+    if (!/^image\/(jpeg|png|webp)$/i.test(file.type) || file.size > 10 * 1024 * 1024) {
+      status.textContent = 'Выберите изображение JPEG, PNG или WebP до 10 МБ';
+      return;
+    }
+    stopPhoto?.();
+    stopPhoto = null;
+    receiptImage = file;
+    receiptRotation = 0;
+    showReceiptPreview();
+  }
+});
+
+document.addEventListener('keydown', (event) => {
+  const roleButton = event.target.closest('[data-action][role="button"]');
+  if (roleButton && (event.key === 'Enter' || event.key === ' ')) {
+    event.preventDefault();
+    roleButton.click();
+    return;
+  }
+
+  const scanner = $('#scanner');
+  if (event.key === 'Escape') {
+    if (scanner && !scanner.hidden) {
+      stopScanner();
+      return;
+    }
+    const sheet = $('#sheet-root .sheet.is-open');
+    if (sheet) {
+      closeSheet();
+      return;
+    }
+  }
+
+  if (event.key === 'Tab') {
+    const panel = $('#sheet-root .sheet.is-open .sheet__panel');
+    if (!panel) return;
+    const focusable = $$('button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [href]', panel)
+      .filter((node) => node.offsetParent !== null);
+    if (!focusable.length) return;
+    const first = focusable[0];
+    const last = focusable[focusable.length - 1];
+    if (event.shiftKey && document.activeElement === first) {
+      event.preventDefault();
+      last.focus();
+    } else if (!event.shiftKey && document.activeElement === last) {
+      event.preventDefault();
+      first.focus();
+    }
+  }
+});
+
+/* ============================================================
+   Boot
+   ============================================================ */
+function boot() {
+  const user = me();
+  if (user) {
+    if (!user.onboarded || !roleById(user.role) || !goalById(user.goal)) {
+      startOnboarding(user);
+    } else {
+      showApp();
+    }
+  } else {
+    authMode = state.users.length ? 'login' : 'register';
+    renderAuth();
+  }
+}
+
+boot();

@@ -4,3 +4,5 @@ dist/
 .env.local
 *.log
 .vscode/
+public/ocr/core/
+public/licenses/
