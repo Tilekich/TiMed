@@ -2,7 +2,9 @@ import Tesseract from 'tesseract.js';
 import workerUrl from 'tesseract.js/dist/worker.min.js?url';
 
 let worker = null;
+let session = 0;
 export async function cancelOcr() {
+  session++;
   const previous = worker;
   worker = null;
   if (previous) await previous.terminate();
@@ -10,16 +12,28 @@ export async function cancelOcr() {
 
 export async function recognizeReceipt(image, onProgress = () => {}) {
   await cancelOcr();
+  const request = ++session;
+  let active = null;
+  let assigned = false;
   try {
-    worker = await Tesseract.createWorker('rus+eng', Tesseract.OEM.LSTM_ONLY, {
+    active = await Tesseract.createWorker('rus+eng', Tesseract.OEM.LSTM_ONLY, {
       workerPath: workerUrl,
       corePath: `${import.meta.env.BASE_URL}ocr/core`,
       logger: (event) => onProgress(event.status, event.progress),
     });
-    const result = await worker.recognize(image);
+    if (request !== session) throw new Error('Распознавание отменено');
+    worker = active;
+    assigned = true;
+    const result = await active.recognize(image);
+    if (request !== session) throw new Error('Распознавание отменено');
     return result.data.text;
   } finally {
-    await cancelOcr();
+    if (worker === active) {
+      worker = null;
+      await active.terminate();
+    } else if (active && !assigned) {
+      await active.terminate();
+    }
   }
 }
 

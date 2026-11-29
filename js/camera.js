@@ -1,18 +1,22 @@
 let currentRelease = null;
+let claimSequence = 0;
 
 export async function claimCamera(release) {
+  const request = ++claimSequence;
   if (currentRelease) await currentRelease();
+  if (request !== claimSequence) return false;
   currentRelease = release;
+  return true;
 }
 
 export function relinquishCamera(release) {
   if (currentRelease === release) currentRelease = null;
 }
 
-let photoStream = null;
 export async function capturePhoto(video) {
   if (!navigator.mediaDevices?.getUserMedia) throw new Error('Камера требует HTTPS или localhost');
   let canceled = false;
+  let photoStream = null;
   const stop = () => {
     canceled = true;
     photoStream?.getTracks().forEach((track) => track.stop());
@@ -20,7 +24,7 @@ export async function capturePhoto(video) {
     video.srcObject = null;
     relinquishCamera(stop);
   };
-  await claimCamera(stop);
+  if (!await claimCamera(stop)) throw new Error('Съёмка отменена');
   try {
     const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' }, audio: false });
     if (canceled) {
@@ -30,6 +34,7 @@ export async function capturePhoto(video) {
     photoStream = stream;
     video.srcObject = photoStream;
     await video.play();
+    if (canceled) throw new Error('Съёмка отменена');
     return stop;
   } catch (error) {
     stop();

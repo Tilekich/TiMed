@@ -34,7 +34,7 @@ export async function stopBarcode() {
 }
 
 export async function startBarcode(readerId, onDecoded, cameraId) {
-  await claimCamera(stopBarcode);
+  if (!await claimCamera(stopBarcode)) return;
   const request = ++generation;
   const instance = new Html5Qrcode(readerId, { formatsToSupport: FORMATS, useBarCodeDetectorIfSupported: true, verbose: false });
   scanner = instance;
@@ -45,6 +45,7 @@ export async function startBarcode(readerId, onDecoded, cameraId) {
     if (request !== generation) {
       try { await instance.stop(); } catch { /* Canceled before start completed. */ }
       try { instance.clear(); } catch { /* No camera to clear. */ }
+      relinquishCamera(stopBarcode);
     }
   } catch (error) {
     if (scanner === instance) scanner = null;

@@ -1,15 +1,21 @@
 'use strict';
-import { readState, writeState, STORAGE_KEY, BACKUP_KEY, SCHEMA_VERSION } from './storage.js';
-import { monthEnd, validDate, escapeHtml } from './utils.js';
+import { readState, writeState, STORAGE_KEY, BACKUP_KEY, freshState, normalizeUser } from './storage.js';
+import { monthEnd, escapeHtml, uid, pad, dateKey, addDays, daysLeft,
+  fmtExpiry, fmtShortDate, todayLabel, greeting, plural, lostDaysText } from './utils.js';
 import { findBarcode } from './catalog.js';
-import { validateMedication, filterMedications } from './medications.js';
-import { validatePlace, canDeletePlace } from './places.js';
-import { intakeChange } from './schedule.js';
+import { validateMedication, filterMedications, UNITS, LOW_STOCK, EXPIRY_WINDOW,
+  statusOf, expiringMeds, lowStockMeds, sortMeds, seedDemo,
+  saveMedication, adjustQuantity, removeMedication } from './medications.js';
+import { validatePlace, canDeletePlace, makePlaces, placeOf,
+  upsertPlace, removePlace } from './places.js';
+import { intakeChange, sortedReminders, isTaken, takenToday, addReminder,
+  removeReminder as removeReminderRecord } from './schedule.js';
 import { startBarcode, stopBarcode, barcodeCameras, decodeBarcodeFile, gs1Fields } from './barcode.js';
 import { capturePhoto, photoToBlob } from './camera.js';
 import { prepareReceiptImage, recognizeReceipt, cancelOcr } from './ocr.js';
-import { parseReceipt } from './receipt.js';
-import { hashPassword, findLocalProfile } from './profile.js';
+import { parseReceipt, applyReceiptRows } from './receipt.js';
+import { hashPassword, findLocalProfile, createLocalProfile, ROLES, GOALS, roleById, goalById,
+  firstName, initials } from './profile.js';
 import { TABS, updateTabbar } from './navigation.js';
 
 /* ============================================================
@@ -18,161 +24,11 @@ import { TABS, updateTabbar } from './navigation.js';
    учебным (не криптографическим) способом — это демо-версия.
    ============================================================ */
 
-const LOW_STOCK = 5;
-const EXPIRY_WINDOW = 60;
 const $ = (selector, root = document) => root.querySelector(selector);
 const $$ = (selector, root = document) => Array.from(root.querySelectorAll(selector));
 const E = escapeHtml;
 const ICON = (name, className = '') =>
   `<svg class="icon ${className}" aria-hidden="true"><use href="#i-${name}"></use></svg>`;
-
-const UNITS = ['таб.', 'капс.', 'мл', 'шт.', 'капли', 'саше'];
-const MONTHS_SHORT = ['янв', 'фев', 'мар', 'апр', 'май', 'июн', 'июл', 'авг', 'сен', 'окт', 'ноя', 'дек'];
-const MONTHS_GENITIVE = ['января', 'февраля', 'марта', 'апреля', 'мая', 'июня', 'июля', 'августа', 'сентября', 'октября', 'ноября', 'декабря'];
-const WEEKDAYS = ['воскресенье', 'понедельник', 'вторник', 'среда', 'четверг', 'пятница', 'суббота'];
-
-const ROLES = [
-  { id: 'student', label: 'Студент', hint: 'Учёба, общежитие, дедлайны', icon: 'graduation' },
-  { id: 'parent', label: 'Родитель', hint: 'Забочусь о близких', icon: 'heart' },
-  { id: 'athlete', label: 'Спортсмен', hint: 'Тренировки и восстановление', icon: 'activity' },
-  { id: 'office', label: 'Офисный сотрудник', hint: 'Работа и ритм города', icon: 'briefcase' }
-];
-
-const GOALS = [
-  { id: 'remember', label: 'Не забывать принимать', hint: 'Расписание и напоминания', icon: 'alarm' },
-  { id: 'expiry', label: 'Следить за сроками', hint: 'Предупреждения заранее', icon: 'calendar' },
-  { id: 'places', label: 'Знать, где что лежит', hint: 'Порядок в каждом месте', icon: 'pin' },
-  { id: 'family', label: 'Учитывать семейные запасы', hint: 'Только локально на этом устройстве', icon: 'users' }
-];
-
-const PLACE_BLUEPRINTS = [
-  { name: 'Кухня', icon: 'kitchen', tone: 'teal' },
-  { name: 'Спальня', icon: 'bed', tone: 'sand' },
-  { name: 'Вузовский рюкзак', icon: 'backpack', tone: 'coral' },
-  { name: 'Холодильник', icon: 'fridge', tone: 'sky' }
-];
-const PLACE_TONES = ['teal', 'sand', 'coral', 'sky'];
-
-/* ============================================================
-   Utilities
-   ============================================================ */
-function uid() {
-  try {
-    if (window.crypto && typeof window.crypto.randomUUID === 'function') {
-      return window.crypto.randomUUID();
-    }
-  } catch (error) { /* fallthrough */ }
-  return 'id-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 9);
-}
-
-const pad = (value) => String(value).padStart(2, '0');
-const dateKey = (date = new Date()) =>
-  `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
-const monthValue = (date = new Date()) =>
-  `${date.getFullYear()}-${pad(date.getMonth() + 1)}`;
-
-function addDays(date, days) {
-  const next = new Date(date);
-  next.setDate(next.getDate() + days);
-  return next;
-}
-function addMonths(date, months) {
-  const next = new Date(date);
-  next.setMonth(next.getMonth() + months);
-  return next;
-}
-function endOfMonth(month) {
-  if (!month) return '';
-  const [year, monthIndex] = month.split('-').map(Number);
-  if (!year || !monthIndex) return '';
-  const last = new Date(year, monthIndex, 0);
-  return dateKey(last);
-}
-function startOfDay(date = new Date()) {
-  const copy = new Date(date);
-  copy.setHours(0, 0, 0, 0);
-  return copy;
-}
-
-function daysLeft(exp) {
-  if (!exp) return 9999;
-  const parsed = new Date(`${exp}T23:59:59`);
-  if (Number.isNaN(parsed.getTime())) return 9999;
-  return (parsed.getTime() - Date.now()) / 86400000;
-}
-
-function fmtExpiry(exp) {
-  if (!exp) return 'без срока';
-  const parsed = new Date(`${exp}T12:00:00`);
-  if (Number.isNaN(parsed.getTime())) return 'без срока';
-  return `${MONTHS_SHORT[parsed.getMonth()]} ${parsed.getFullYear()}`;
-}
-
-function fmtShortDate(iso) {
-  const parsed = new Date(`${iso}T12:00:00`);
-  if (Number.isNaN(parsed.getTime())) return iso;
-  const now = new Date();
-  const base = `${parsed.getDate()} ${MONTHS_SHORT[parsed.getMonth()]}`;
-  return parsed.getFullYear() === now.getFullYear() ? base : `${base} ${parsed.getFullYear()}`;
-}
-
-function todayLabel() {
-  const date = new Date();
-  const weekday = WEEKDAYS[date.getDay()];
-  return `${weekday.charAt(0).toUpperCase()}${weekday.slice(1)}, ${date.getDate()} ${MONTHS_GENITIVE[date.getMonth()]}`;
-}
-
-function greeting() {
-  const hour = new Date().getHours();
-  if (hour < 5) return 'Доброй ночи';
-  if (hour < 12) return 'Доброе утро';
-  if (hour < 18) return 'Добрый день';
-  return 'Добрый вечер';
-}
-
-function plural(count, one, few, many) {
-  const value = Math.abs(Number(count)) % 100;
-  const last = value % 10;
-  if (value > 10 && value < 20) return many;
-  if (last === 1) return one;
-  if (last >= 2 && last <= 4) return few;
-  return many;
-}
-
-function lostDaysText(exp) {
-  if (!validDate(exp)) return 'срок не указан';
-  const left = Math.floor(daysLeft(exp));
-  if (left < 0) {
-    const days = Math.abs(left);
-    return `просрочен ${days} ${plural(days, 'день', 'дня', 'дней')} назад`;
-  }
-  if (left === 0) return 'истекает сегодня';
-  return `осталось ${left} ${plural(left, 'день', 'дня', 'дней')}`;
-}
-
-function firstName(name) {
-  const clean = String(name || '').trim();
-  return clean ? clean.split(/\s+/)[0] : 'друг';
-}
-function initials(name) {
-  const words = String(name || '').trim().split(/\s+/).filter(Boolean);
-  if (!words.length) return 'T';
-  return words.slice(0, 2).map((word) => word.charAt(0).toUpperCase()).join('');
-}
-
-const roleById = (id) => ROLES.find((role) => role.id === id) || null;
-const goalById = (id) => GOALS.find((goal) => goal.id === id) || null;
-
-function inferPlaceIcon(name) {
-  const value = String(name).toLowerCase();
-  if (/холод|фридж|мороз|морозил/.test(value)) return 'fridge';
-  if (/рюкзак|сумк|портфел/.test(value)) return 'backpack';
-  if (/кухн|стол|шкаф/.test(value)) return 'kitchen';
-  if (/спал|кроват|тумбоч/.test(value)) return 'bed';
-  if (/ванн|душ/.test(value)) return 'droplet';
-  if (/машин|авто/.test(value)) return 'box';
-  return 'box';
-}
 
 /* ============================================================
    Storage / data model
@@ -199,119 +55,9 @@ let receiptRows = [];
 let receiptSession = 0;
 let stopPhoto = null;
 
-function freshState() {
-  return { version: SCHEMA_VERSION, session: null, users: [] };
-}
-
-function makePlaces() {
-  return PLACE_BLUEPRINTS.map((place) => ({ ...place, id: uid() }));
-}
-
-function normalizeUser(raw) {
-  const user = raw && typeof raw === 'object' ? raw : {};
-  user.id = user.id || uid();
-  user.name = String(user.name || 'Пользователь');
-  user.email = String(user.email || '');
-  user.pass = String(user.pass || '');
-  user.guest = Boolean(user.guest);
-  user.role = roleById(user.role) ? user.role : null;
-  user.goal = goalById(user.goal) ? user.goal : null;
-  user.onboarded = Boolean(user.onboarded) || Boolean(user.role && user.goal);
-  user.createdAt = user.createdAt || new Date().toISOString();
-
-  if (!Array.isArray(user.places) || !user.places.length) {
-    user.places = makePlaces();
-  } else {
-    user.places = user.places.map((place, index) => {
-      if (typeof place === 'string') {
-        return {
-          id: uid(),
-          name: place,
-          icon: inferPlaceIcon(place),
-          tone: PLACE_TONES[index % PLACE_TONES.length]
-        };
-      }
-      return {
-        id: place.id || uid(),
-        name: String(place.name || 'Место'),
-        icon: place.icon || inferPlaceIcon(place.name),
-        tone: place.tone || PLACE_TONES[index % PLACE_TONES.length]
-      };
-    });
-  }
-
-  const placeById = (id, name) =>
-    user.places.find((place) => place.id === id) ||
-    user.places.find((place) => place.name === name) ||
-    user.places[0];
-
-  user.meds = Array.isArray(user.meds) ? user.meds.map((rawMed) => {
-    const place = placeById(rawMed.placeId, rawMed.place);
-    return {
-      id: rawMed.id || uid(),
-      name: String(rawMed.name || 'Лекарство'),
-      qty: Number.isFinite(Number(rawMed.qty)) ? Math.max(0, Number(rawMed.qty)) : 0,
-      unit: UNITS.includes(rawMed.unit) ? rawMed.unit : (rawMed.unit || 'шт.'),
-      exp: validDate(rawMed.exp) ? rawMed.exp : '',
-      ...(rawMed.barcode ? { barcode: String(rawMed.barcode) } : {}),
-      placeId: place ? place.id : '',
-      addedAt: rawMed.addedAt || new Date().toISOString()
-    };
-  }) : [];
-  const medIds = new Set(user.meds.map((med) => med.id));
-  const placeIds = new Set(user.places.map((place) => place.id));
-  user.meds.forEach((med) => {
-    if (!placeIds.has(med.placeId)) med.placeId = user.places[0]?.id || '';
-  });
-
-  user.reminders = Array.isArray(user.reminders) ? user.reminders
-    .map((reminder) => ({
-      id: reminder.id || uid(),
-      medId: reminder.medId || reminder.med || '',
-      time: /^\d{2}:\d{2}$/.test(reminder.time) ? reminder.time : '08:00',
-      dose: Number.isFinite(Number(reminder.dose)) && Number(reminder.dose) > 0 ? Number(reminder.dose) : 1
-    }))
-    .filter((reminder) => medIds.has(reminder.medId)) : [];
-
-  user.purchases = Array.isArray(user.purchases) ? user.purchases
-    .filter((entry) => entry && entry.date)
-    .map((entry) => ({
-      id: entry.id || uid(),
-      date: entry.date,
-      at: entry.at || new Date().toISOString(),
-      medId: entry.medId || '',
-      name: String(entry.name || 'Лекарство'),
-      qty: Math.max(0, Number(entry.qty) || 0),
-      unit: entry.unit || 'шт.',
-      kind: entry.kind || 'purchase'
-    })) : [];
-
-  user.intakes = Array.isArray(user.intakes) ? user.intakes
-    .filter((entry) => entry && entry.remId && entry.date)
-    .map((entry) => ({
-      id: entry.id || uid(),
-      remId: entry.remId,
-      medId: entry.medId || '',
-      date: entry.date,
-      time: entry.time || '08:00',
-      qty: Number.isFinite(Number(entry.qty)) && Number(entry.qty) > 0 ? Number(entry.qty) : 1,
-      at: entry.at || new Date().toISOString()
-    })) : [];
-
-  const cutoff = dateKey(addDays(new Date(), -120));
-  user.intakes = user.intakes.filter((entry) => entry.date >= cutoff);
-  user.settings = user.settings && typeof user.settings === 'object' ? user.settings : {};
-  return user;
-}
-
 function loadState() {
   try {
-    const parsed = readState();
-    parsed.users = parsed.users.map(normalizeUser);
-    parsed.session = parsed.session && parsed.users.some((user) => user.id === parsed.session)
-      ? parsed.session
-      : null;
-    return { version: SCHEMA_VERSION, session: parsed.session, users: parsed.users };
+    return readState();
   } catch (error) {
     console.warn('TiMed: не удалось прочитать данные', error);
     // Never replace corrupt/inaccessible data with a successful write on this page load.
@@ -343,180 +89,8 @@ function me() {
   return state.users.find((user) => user.id === state.session) || null;
 }
 
-function findUserByEmail(email) {
-  return findLocalProfile(state.users, email);
-}
-
 function createUser({ name, email, password, guest = false }) {
-  const user = normalizeUser({
-    id: uid(),
-    name: name || (guest ? 'Гость' : 'Пользователь'),
-    email: email || `guest-${uid().slice(0, 6)}@timed.local`,
-    pass: hashPassword(password || uid()),
-    guest,
-    role: null,
-    goal: null,
-    onboarded: false,
-    createdAt: new Date().toISOString(),
-    meds: [],
-    reminders: [],
-    places: makePlaces(),
-    purchases: [],
-    intakes: []
-  });
-  state.users.push(user);
-  return user;
-}
-
-/* ============================================================
-   Derived medicine data
-   ============================================================ */
-function placeOf(user, med) {
-  return user.places.find((place) => place.id === med.placeId) || user.places[0] || null;
-}
-
-function statusOf(med) {
-  const left = daysLeft(med.exp);
-  if (left < 0) return { key: 'expired', label: 'Просрочен', tag: 'expired', left };
-  if (left <= EXPIRY_WINDOW) return { key: 'soon', label: 'Истекает', tag: 'soon', left };
-  if (med.qty <= LOW_STOCK) return { key: 'low', label: 'Мало', tag: 'low', left };
-  return { key: 'ok', label: 'В наличии', tag: 'ok', left };
-}
-
-function expiringMeds(user) {
-  return user.meds.filter((med) => daysLeft(med.exp) <= EXPIRY_WINDOW);
-}
-
-function lowStockMeds(user) {
-  return user.meds.filter((med) => med.qty <= LOW_STOCK);
-}
-
-function sortMeds(meds) {
-  const priority = { expired: 0, soon: 1, low: 2, ok: 3 };
-  return meds.slice().sort((a, b) => {
-    const sa = priority[statusOf(a).key];
-    const sb = priority[statusOf(b).key];
-    if (sa !== sb) return sa - sb;
-    if (a.name.localeCompare(b.name, 'ru')) return a.name.localeCompare(b.name, 'ru');
-    return 0;
-  });
-}
-
-function sortedReminders(user) {
-  return user.reminders.slice().sort((a, b) => a.time.localeCompare(b.time));
-}
-
-function isTaken(user, reminderId, day = dateKey()) {
-  return user.intakes.some((entry) => entry.remId === reminderId && entry.date === day);
-}
-
-function takenToday(user) {
-  const day = dateKey();
-  const reminders = new Set(user.reminders.map((reminder) => reminder.id));
-  return user.intakes.filter((entry) => entry.date === day && reminders.has(entry.remId));
-}
-
-function logPurchase(user, med, qty, kind) {
-  if (!med || !qty) return;
-  const day = dateKey();
-  const last = user.purchases[user.purchases.length - 1];
-  if (last && last.medId === med.id && last.kind === kind && last.date === day) {
-    last.qty += qty;
-    last.at = new Date().toISOString();
-    return;
-  }
-  user.purchases.push({
-    id: uid(),
-    date: day,
-    at: new Date().toISOString(),
-    medId: med.id,
-    name: med.name,
-    qty,
-    unit: med.unit,
-    kind
-  });
-}
-
-function seedDemo(user) {
-  if (!user || user.meds.length) return false;
-  if (!user.places.length) user.places = makePlaces();
-  const findPlace = (name) =>
-    user.places.find((place) => place.name === name) ||
-    user.places.find((place) => place.name.toLowerCase().includes(name.toLowerCase())) ||
-    user.places[0];
-  const kitchen = findPlace('Кухня');
-  const bedroom = findPlace('Спальня');
-  const backpack = findPlace('Вузовский рюкзак');
-  const fridge = findPlace('Холодильник');
-
-  const demo = [
-    { name: 'Парацетамол 500 мг', qty: 20, unit: 'таб.', exp: addDays(new Date(), 34), place: kitchen, buy: 3 },
-    { name: 'Ибупрофен 200 мг', qty: 4, unit: 'таб.', exp: addDays(new Date(), 260), place: bedroom, buy: 9 },
-    { name: 'Но-шпа', qty: 12, unit: 'таб.', exp: addDays(new Date(), -23), place: backpack, buy: 21 },
-    { name: 'Цитрамон', qty: 10, unit: 'таб.', exp: addDays(new Date(), 47), place: kitchen, buy: 14 },
-    { name: 'Спрей для носа', qty: 15, unit: 'мл', exp: addDays(new Date(), 56), place: fridge, buy: 6 },
-    { name: 'Пластыри водостойкие', qty: 6, unit: 'шт.', exp: addDays(new Date(), 700), place: backpack, buy: 30 },
-    { name: 'Активированный уголь', qty: 10, unit: 'таб.', exp: addDays(new Date(), 420), place: kitchen, buy: 40 },
-    { name: 'Витамин D3', qty: 30, unit: 'капс.', exp: addDays(new Date(), 520), place: kitchen, buy: 12 }
-  ];
-
-  demo.forEach((item) => {
-    const med = {
-      id: uid(),
-      name: item.name,
-      qty: item.qty,
-      unit: item.unit,
-      exp: dateKey(item.exp),
-      placeId: item.place ? item.place.id : '',
-      addedAt: addDays(new Date(), -item.buy).toISOString()
-    };
-    user.meds.push(med);
-    user.purchases.push({
-      id: uid(),
-      date: dateKey(addDays(new Date(), -item.buy)),
-      at: addDays(new Date(), -item.buy).toISOString(),
-      medId: med.id,
-      name: med.name,
-      qty: med.qty,
-      unit: med.unit,
-      kind: 'purchase'
-    });
-  });
-
-  const paracetamol = user.meds.find((med) => med.name.startsWith('Парацетамол'));
-  const ibuprofen = user.meds.find((med) => med.name.startsWith('Ибупрофен'));
-  const vitamin = user.meds.find((med) => med.name.startsWith('Витамин D3'));
-
-  const reminders = [
-    { med: paracetamol, time: '08:00' },
-    { med: paracetamol, time: '20:00' },
-    { med: vitamin, time: '09:00' },
-    { med: ibuprofen, time: '13:00' }
-  ].filter((item) => item.med);
-
-  reminders.forEach((item) => {
-    user.reminders.push({
-      id: uid(),
-      medId: item.med.id,
-      time: item.time,
-      dose: 1
-    });
-  });
-
-  const vitaminReminder = user.reminders.find((reminder) => reminder.medId === vitamin?.id);
-  if (vitaminReminder) {
-    user.intakes.push({
-      id: uid(),
-      remId: vitaminReminder.id,
-      medId: vitamin.id,
-      date: dateKey(),
-      time: '09:00',
-      qty: 1,
-      at: new Date().toISOString()
-    });
-    vitamin.qty = Math.max(0, vitamin.qty - 1);
-  }
-  return true;
+  return createLocalProfile(state, { name, email, password, guest }, normalizeUser, makePlaces);
 }
 
 /* ============================================================
@@ -1128,7 +702,6 @@ function saveMed() {
   const error = $('#med-error');
   const name = nameInput.value.trim();
   const qtyRaw = qtyInput.value.trim();
-  const qty = Number(qtyRaw);
   const expMonth = expInput.value;
   const placeId = placeInput.value;
   const barcodeInput = $('#med-barcode');
@@ -1142,50 +715,17 @@ function saveMed() {
     return;
   }
 
-  const exp = monthEnd(expMonth);
-  const editing = editingMedId ? user.meds.find((med) => med.id === editingMedId) : null;
-
-  if (editing) {
-    const previousQty = editing.qty;
-    editing.name = name;
-    editing.qty = qty;
-    editing.unit = $('#med-unit').value;
-    editing.exp = exp;
-    editing.placeId = placeId;
-    editing.barcode = barcode;
-    if (barcode && $('#remember-barcode')?.checked) rememberBarcode(user, editing);
-    if (qty > previousQty) logPurchase(user, editing, qty - previousQty, 'refill');
-    save();
-    closeSheet();
-    renderView();
-    toast('Карточка обновлена');
-    return;
-  }
-
-  const med = {
-    id: uid(),
-    name,
-    qty,
-    unit: $('#med-unit').value,
-    exp,
-    placeId,
-    ...(barcode ? { barcode } : {}),
-    addedAt: new Date().toISOString()
-  };
-  user.meds.push(med);
+  const editing = Boolean(editingMedId);
+  const med = saveMedication(user, { name, qty: qtyRaw, unit: $('#med-unit').value,
+    expMonth, placeId, barcode }, editingMedId);
   if (barcode && $('#remember-barcode')?.checked) rememberBarcode(user, med);
-  logPurchase(user, med, qty, 'purchase');
-
   const timeInput = $('#med-time');
-  if (timeInput && timeInput.value) {
-    user.reminders.push({ id: uid(), medId: med.id, time: timeInput.value, dose: 1 });
-  }
-
+  if (timeInput?.value) addReminder(user, med.id, timeInput.value, 1);
   save();
   closeSheet();
-  currentTab = 'kit';
+  if (!editing) currentTab = 'kit';
   renderView();
-  toast(`«${med.name}» добавлено в аптечку`);
+  toast(editing ? 'Карточка обновлена' : `«${med.name}» добавлено в аптечку`);
 }
 
 function medDetailBody(user, med) {
@@ -1277,31 +817,17 @@ function refreshDetail(id) {
 
 function changeQty(id, delta) {
   const user = me();
-  const med = user ? user.meds.find((item) => item.id === id) : null;
-  if (!med) return;
-  if (delta > 0) {
-    med.qty += delta;
-    logPurchase(user, med, delta, 'refill');
-    toast(`Запас пополнен: ${med.qty} ${med.unit}`);
-  } else {
-    med.qty = Math.max(0, med.qty + delta);
-  }
+  if (!user?.meds.some((med) => med.id === id)) return;
+  const med = adjustQuantity(user, id, delta);
   save();
   refreshDetail(id);
+  if (delta > 0) toast(`Запас пополнен: ${med.qty} ${med.unit}`);
 }
 
-function removeReminder(reminderId, medId) {
+function removeReminder(reminderId) {
   const user = me();
   if (!user) return;
-  const med = user.meds.find((item) => item.id === medId);
-  if (med) {
-    const refund = user.intakes
-      .filter((entry) => entry.remId === reminderId && entry.date === dateKey())
-      .reduce((sum, entry) => sum + (entry.qty || 1), 0);
-    med.qty += refund;
-  }
-  user.reminders = user.reminders.filter((reminder) => reminder.id !== reminderId);
-  user.intakes = user.intakes.filter((entry) => entry.remId !== reminderId);
+  removeReminderRecord(user, reminderId);
   save();
   refreshDetail(medId);
   renderView();
@@ -1328,11 +854,8 @@ function openDeleteMedConfirm(id) {
 function deleteMed(id) {
   const user = me();
   if (!user) return;
-  const med = user.meds.find((item) => item.id === id);
-  if (!med) return;
-  user.meds = user.meds.filter((item) => item.id !== id);
-  user.reminders = user.reminders.filter((reminder) => reminder.medId !== id);
-  user.intakes = user.intakes.filter((entry) => entry.medId !== id);
+  if (!user.meds.some((med) => med.id === id)) return;
+  const med = removeMedication(user, id);
   save();
   closeSheet();
   renderView();
@@ -1376,22 +899,14 @@ function saveReminder() {
   if (!user || !form) return;
   const medId = form.elements.medId.value;
   const time = form.elements.time.value;
-  const dose = Number(form.elements.dose.value);
   const error = $('#reminder-error');
   error.textContent = '';
-  if (!time) {
-    error.textContent = 'Выберите время приёма';
+  try {
+    addReminder(user, medId, time, form.elements.dose.value);
+  } catch (issue) {
+    error.textContent = issue.message;
     return;
   }
-  if (!Number.isFinite(dose) || dose <= 0) {
-    error.textContent = 'Укажите положительное количество приёма';
-    return;
-  }
-  if (user.reminders.some((reminder) => reminder.medId === medId && reminder.time === time)) {
-    error.textContent = 'На это время уже есть напоминание';
-    return;
-  }
-  user.reminders.push({ id: uid(), medId, time, dose });
   save();
   closeSheet();
   renderView();
@@ -1429,12 +944,7 @@ function savePlace() {
     input.focus();
     return;
   }
-  const existing = user.places.find((place) => place.id === placeId);
-  if (existing) existing.name = name;
-  else user.places.push({
-    id: uid(), name, icon: inferPlaceIcon(name),
-    tone: PLACE_TONES[user.places.length % PLACE_TONES.length]
-  });
+  upsertPlace(user, name, placeId);
   save();
   closeSheet();
   currentTab = 'places';
@@ -1484,7 +994,7 @@ function deletePlace(id) {
   }
   const place = user.places.find((item) => item.id === id);
   if (!place || !window.confirm(`Удалить пустое место «${place.name}»?`)) return;
-  user.places = user.places.filter((item) => item.id !== id);
+  removePlace(user, id);
   save();
   closeSheet();
   renderView();
@@ -1710,7 +1220,7 @@ function submitAuth() {
   }
 
   if (isRegister) {
-    if (findUserByEmail(email)) {
+    if (findLocalProfile(state.users, email)) {
       error.textContent = 'Эта почта уже зарегистрирована. Войдите в аккаунт.';
       return;
     }
@@ -1722,7 +1232,7 @@ function submitAuth() {
     return;
   }
 
-  const user = findUserByEmail(email);
+  const user = findLocalProfile(state.users, email);
   if (!user) {
     error.textContent = 'Аккаунт не найден. Сначала зарегистрируйтесь.';
     return;
@@ -2109,39 +1619,19 @@ function renderReceiptReview() {
 function confirmReceipt() {
   receiptRowValues();
   const user = me();
-  const chosen = receiptRows.filter((row) => row.selected);
   const error = $('#receipt-error');
-  if (!chosen.length) { error.textContent = 'Выберите хотя бы одну позицию'; return; }
-  for (const [index, row] of chosen.entries()) {
-    const issue = validateMedication(row, user.places);
-    if (issue) { error.textContent = `Позиция ${index + 1}: ${issue}`; return; }
-    if (row.target !== 'new') {
-      const target = user.meds.find((med) => med.id === row.target);
-      if (!target || target.exp !== monthEnd(row.expMonth) || target.placeId !== row.placeId ||
-        target.unit !== row.unit || target.name.toLocaleLowerCase('ru') !== row.name.trim().toLocaleLowerCase('ru')) {
-        error.textContent = `Позиция ${index + 1}: для пополнения должны совпадать название, срок, место и единица. Иначе выберите новую партию.`;
-        return;
-      }
-    }
-  }
-  for (const row of chosen) {
-    const qty = Number(row.qty);
-    const target = user.meds.find((med) => med.id === row.target);
-    if (target) {
-      target.qty += qty;
-      logPurchase(user, target, qty, 'refill');
-    } else {
-      const med = { id: uid(), name: row.name.trim(), qty, unit: row.unit,
-        exp: monthEnd(row.expMonth), placeId: row.placeId, addedAt: new Date().toISOString() };
-      user.meds.push(med);
-      logPurchase(user, med, qty, 'purchase');
-    }
+  let count;
+  try {
+    count = applyReceiptRows(user, receiptRows);
+  } catch (issue) {
+    error.textContent = issue.message;
+    return;
   }
   save();
   closeSheet();
   currentTab = 'kit';
   renderView();
-  toast(`Добавлено позиций: ${chosen.length}`);
+  toast(`Добавлено позиций: ${count}`);
 }
 
 /* ============================================================
@@ -2265,8 +1755,13 @@ function onScanSuccess(decodedText, result) {
 document.addEventListener('visibilitychange', () => {
   const scanner = $('#scanner');
   if (document.hidden && scanner && !scanner.hidden) stopScanner();
+  if (document.hidden && stopPhoto) { stopPhoto(); stopPhoto = null; }
 });
-window.addEventListener('pagehide', () => { releaseCamera().catch(() => {}); });
+window.addEventListener('pagehide', () => {
+  stopScanner();
+  if (stopPhoto) { stopPhoto(); stopPhoto = null; }
+  cancelOcr().catch(() => {});
+});
 
 /* ============================================================
    Event handling
@@ -2358,7 +1853,7 @@ function handleAction(action, element) {
       changeQty(data.id, -1);
       break;
     case 'remove-reminder':
-      removeReminder(data.id, data.med);
+      removeReminder(data.id);
       break;
     case 'edit-med': {
       const user = me();
@@ -2502,18 +1997,12 @@ function saveDetailReminder(form) {
   const user = me();
   if (!user || !form) return;
   const medId = form.dataset.med;
-  const time = form.elements.time.value;
-  const dose = Number(form.elements.dose.value);
-  if (!time) return;
-  if (!Number.isFinite(dose) || dose <= 0) {
-    toast('Укажите положительное количество приёма');
+  try {
+    addReminder(user, medId, form.elements.time.value, form.elements.dose.value);
+  } catch (issue) {
+    toast(issue.message);
     return;
   }
-  if (user.reminders.some((reminder) => reminder.medId === medId && reminder.time === time)) {
-    toast('На это время уже есть напоминание');
-    return;
-  }
-  user.reminders.push({ id: uid(), medId, time, dose });
   save();
   refreshDetail(medId);
   renderView();
