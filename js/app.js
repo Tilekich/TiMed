@@ -2,7 +2,7 @@
 import { readState, writeState, STORAGE_KEY, BACKUP_KEY, freshState, normalizeUser } from './storage.js';
 import { monthEnd, escapeHtml, uid, pad, dateKey, addDays, daysLeft,
   fmtExpiry, fmtShortDate, todayLabel, greeting, plural, lostDaysText } from './utils.js';
-import { findBarcode } from './catalog.js';
+import { barcodePrefill } from './catalog.js';
 import { validateMedication, filterMedications, UNITS, LOW_STOCK, EXPIRY_WINDOW,
   statusOf, expiringMeds, lowStockMeds, sortMeds, seedDemo,
   saveMedication, adjustQuantity, removeMedication } from './medications.js';
@@ -12,8 +12,9 @@ import { intakeChange, sortedReminders, isTaken, takenToday, addReminder,
   removeReminder as removeReminderRecord } from './schedule.js';
 import { startBarcode, stopBarcode, barcodeCameras, decodeBarcodeFile, gs1Fields } from './barcode.js';
 import { capturePhoto, photoToBlob } from './camera.js';
-import { prepareReceiptImage, recognizeReceipt, cancelOcr } from './ocr.js';
-import { parseReceipt, applyReceiptRows } from './receipt.js';
+import { prepareReceiptImage, recognizeReceipt } from './ocr.js';
+import workerPath from 'tesseract.js/dist/worker.min.js?url';
+import { parseReceipt, applyReceiptRows, RECEIPT_PAGE_SIZE, MIN_RECEIPT_CONFIDENCE } from './receipt.js';
 import { hashPassword, findLocalProfile, createLocalProfile, ROLES, GOALS, roleById, goalById,
   firstName, initials } from './profile.js';
 import { TABS, updateTabbar } from './navigation.js';
@@ -48,12 +49,14 @@ let scannerSession = 0;
 let scanHandled = false;
 let editingMedId = null;
 let pendingPlaceId = null;
+let receiptFile = null;
 let receiptImage = null;
 let receiptPreviewUrl = null;
 let receiptRotation = 0;
-let receiptRows = [];
-let receiptSession = 0;
-let stopPhoto = null;
+let receiptText = '';
+let receiptPendingRows = [];
+let receiptJob = null;
+let photoCamera = null;
 
 function loadState() {
   try {
@@ -120,7 +123,7 @@ function sheetHead(title, subtitle = '') {
 function openSheet(bodyHtml) {
   const root = $('#sheet-root');
   if (!root) return;
-  lastFocusedElement = document.activeElement;
+  if (!root.contains(document.activeElement)) lastFocusedElement = document.activeElement;
   clearTimeout(sheetHideTimer);
 
   if (!root.querySelector('.sheet')) {
@@ -143,6 +146,7 @@ function openSheet(bodyHtml) {
     const panel = root.querySelector('.sheet__panel');
     if (body) body.innerHTML = bodyHtml;
     if (panel) panel.scrollTop = 0;
+    root.querySelector('.sheet').classList.add('is-open');
   }
 
   setTimeout(() => {
@@ -667,7 +671,7 @@ function openMedForm(medOrOptions = null, options = {}) {
       </div>
       <label class="field">
         <span class="field__label">Срок годности</span>
-        <input id="med-exp" name="exp" type="month" value="${E(expMonth)}">
+        <input id="med-exp" name="exp" type="month" placeholder="ГГГГ-ММ" value="${E(expMonth)}">
       </label>
       <label class="field">
         <span class="field__label">Место хранения</span>
@@ -1448,124 +1452,194 @@ function showApp() {
 
 /* Receipt images and text stay on this device. No medicine is saved until review. */
 function cleanupReceipt() {
-  receiptSession++;
-  if (stopPhoto) { stopPhoto(); stopPhoto = null; }
-  cancelOcr().catch(() => {});
+  cancelReceiptJob();
+  stopReceiptCamera();
   if (receiptPreviewUrl) URL.revokeObjectURL(receiptPreviewUrl);
   receiptPreviewUrl = null;
+  receiptFile = null;
   receiptImage = null;
+  receiptRotation = 0;
+  receiptText = '';
+  receiptPendingRows = [];
 }
 
 function openReceipt() {
   cleanupReceipt();
-  receiptRotation = 0;
-  receiptRows = [];
   renderReceiptInput();
 }
 
 function renderReceiptInput() {
+  receiptPendingRows = [];
   openSheet(`
-    ${sheetHead('Аптечный чек', 'Проверьте распознанные позиции перед добавлением')}
+    ${sheetHead('Аптечный чек', 'Для длинного чека снимайте товарные строки по частям')}
     <label class="field"><span class="field__label">Фото из галереи</span>
-      <input id="receipt-file" type="file" accept="image/jpeg,image/png,image/webp"></label>
-    <button class="btn btn--ghost" type="button" data-action="receipt-camera">Открыть камеру</button>
-    <video id="receipt-video" autoplay playsinline muted hidden style="width:100%;border-radius:16px;margin:12px 0"></video>
+      <input id="receipt-file" type="file" accept="image/*,.heic,.heif" data-receipt-file></label>
+    <label class="btn btn--ghost receipt-capture">
+      <input type="file" accept="image/*,.heic,.heif" capture="environment" data-receipt-file>
+      Сделать фото камерой телефона
+    </label>
+    <button class="btn btn--ghost" id="receipt-camera" type="button" data-action="receipt-camera">Открыть камеру в приложении</button>
+    <video id="receipt-video" class="receipt-media" autoplay playsinline muted hidden></video>
     <button class="btn btn--ghost" id="receipt-shot" type="button" data-action="receipt-shot" hidden>Сделать снимок</button>
-    <img id="receipt-preview" alt="Предпросмотр чека" hidden style="width:100%;border-radius:16px;margin:12px 0">
+    <img id="receipt-preview" class="receipt-media" alt="Предпросмотр чека" hidden>
     <button class="btn btn--ghost" id="receipt-rotate" type="button" data-action="receipt-rotate" hidden>Повернуть на 90°</button>
     <button class="btn btn--primary" id="receipt-recognize" type="button" data-action="receipt-recognize" hidden>Распознать текст</button>
+    <button class="btn btn--ghost" id="receipt-cancel" type="button" data-action="receipt-cancel" hidden>Отменить обработку</button>
     <p id="receipt-progress" class="form-hint" role="status"></p>
     <label class="field"><span class="field__label">Или введите текст чека вручную</span>
-      <textarea id="receipt-text" rows="5" placeholder="Перепишите строки с лекарствами"></textarea></label>
+      <textarea id="receipt-text" rows="5" maxlength="25000" placeholder="Перепишите строки с лекарствами">${E(receiptText)}</textarea></label>
     <button class="btn btn--ghost" type="button" data-action="receipt-parse">Проверить текст</button>
+    <button class="btn btn--ghost" type="button" data-action="receipt-manual-row">Добавить позицию вручную</button>
     <p class="form-hint">Фото обрабатывается в браузере. Модели OCR могут загружаться из интернета.</p>
   `);
-  if (receiptImage) showReceiptPreview();
+  showReceiptPreview();
 }
 
-function showReceiptPreview() {
+function showReceiptPreview(showImage = true) {
   if (receiptPreviewUrl) URL.revokeObjectURL(receiptPreviewUrl);
-  receiptPreviewUrl = URL.createObjectURL(receiptImage);
+  receiptPreviewUrl = showImage && receiptImage ? URL.createObjectURL(receiptImage) : null;
   const image = $('#receipt-preview');
   if (!image) return;
-  image.src = receiptPreviewUrl;
-  image.hidden = false;
-  image.style.transform = `rotate(${receiptRotation}deg)`;
-  $('#receipt-recognize').hidden = false;
-  $('#receipt-rotate').hidden = false;
+  if (receiptPreviewUrl) image.src = receiptPreviewUrl;
+  else image.removeAttribute('src');
+  image.hidden = $('#receipt-recognize').hidden = $('#receipt-rotate').hidden = !receiptPreviewUrl;
+}
+
+function setReceiptBusy(busy) {
+  if (!$('#receipt-cancel')) return;
+  $('#receipt-cancel').hidden = !busy;
+  $('#receipt-recognize').disabled = $('#receipt-rotate').disabled = busy;
+}
+
+function cancelReceiptJob(message) {
+  receiptJob?.abort();
+  receiptJob = null;
+  setReceiptBusy(false);
+  if (message && $('#receipt-progress')) $('#receipt-progress').textContent = message;
+}
+
+function stopReceiptCamera() {
+  photoCamera?.abort();
+  photoCamera = null;
+  const video = $('#receipt-video');
+  if (!video) return;
+  video.hidden = $('#receipt-shot').hidden = true;
+  $('#receipt-camera').disabled = false;
 }
 
 async function openReceiptCamera() {
   const video = $('#receipt-video');
   if (!video) return;
-  const session = receiptSession;
+  cancelReceiptJob();
+  stopReceiptCamera();
+  showReceiptPreview();
+  const camera = new AbortController();
+  photoCamera = camera;
+  const status = $('#receipt-progress');
+  status.textContent = 'Запрашиваем доступ к камере…';
+  $('#receipt-camera').disabled = true;
   try {
     stopScanner();
-    const release = await capturePhoto(video);
-    if (session !== receiptSession || !video.isConnected) { release(); return; }
-    stopPhoto = release;
     video.hidden = false;
+    video.muted = true;
+    await capturePhoto(video, camera.signal);
+    if (photoCamera !== camera || !video.isConnected) return;
     $('#receipt-shot').hidden = false;
+    status.textContent = '';
   } catch (error) {
-    $('#receipt-progress').textContent = `Камера недоступна: ${error.message}. Выберите файл или введите текст.`;
+    if (photoCamera !== camera || !status.isConnected) return;
+    stopReceiptCamera();
+    status.textContent = `Камера недоступна: ${error.message}. Сделайте фото камерой телефона, выберите файл или введите текст.`;
   }
 }
 
 async function takeReceiptPhoto() {
+  const camera = photoCamera;
+  if (!camera) return;
+  const button = $('#receipt-shot');
+  button.disabled = true;
   try {
-    receiptImage = await photoToBlob($('#receipt-video'));
-    stopPhoto?.();
-    stopPhoto = null;
-    $('#receipt-video').hidden = true;
-    $('#receipt-shot').hidden = true;
-    showReceiptPreview();
+    const file = await photoToBlob($('#receipt-video'));
+    if (photoCamera === camera) await loadReceiptPhoto(file);
   } catch (error) {
-    $('#receipt-progress').textContent = error.message;
+    if (photoCamera === camera) $('#receipt-progress').textContent = error.message;
+  } finally {
+    button.disabled = false;
+  }
+}
+
+async function loadReceiptPhoto(file, rotation = 0) {
+  cancelReceiptJob();
+  stopReceiptCamera();
+  showReceiptPreview(false);
+  const job = new AbortController();
+  receiptJob = job;
+  const status = $('#receipt-progress');
+  setReceiptBusy(true);
+  status.textContent = 'Подготовка изображения…';
+  try {
+    const image = await prepareReceiptImage(file, rotation, job.signal);
+    if (receiptJob !== job || !status.isConnected) return;
+    receiptFile = file;
+    receiptImage = image;
+    receiptRotation = rotation;
+    status.textContent = '';
+  } catch (error) {
+    if (receiptJob === job && status.isConnected)
+      status.textContent = receiptImage ? `${error.message} Предыдущее фото сохранено.` : error.message;
+  } finally {
+    if (receiptJob === job) {
+      cancelReceiptJob();
+      showReceiptPreview();
+    }
   }
 }
 
 async function runReceiptOcr() {
-  if (!receiptImage) return;
-  const session = ++receiptSession;
-  const button = $('#receipt-recognize');
+  if (!receiptImage || receiptJob) return;
+  stopReceiptCamera();
+  const job = new AbortController();
+  receiptJob = job;
   const status = $('#receipt-progress');
-  button.disabled = true;
-  status.textContent = 'Подготовка изображения…';
+  setReceiptBusy(true);
+  status.textContent = 'Запуск распознавания…';
   try {
-    const image = await prepareReceiptImage(receiptImage, receiptRotation);
-    const text = await recognizeReceipt(image, (stage, progress) => {
-      if (session === receiptSession && status.isConnected)
-        status.textContent = `${stage}: ${Math.round((progress || 0) * 100)}%`;
+    const result = await recognizeReceipt(receiptImage, {
+      workerPath, corePath: `${import.meta.env.BASE_URL}ocr/core`, signal: job.signal,
+      onProgress: (stage, progress) => {
+        if (receiptJob !== job || !status.isConnected) return;
+        const label = stage === 'recognizing text' ? 'Распознавание текста' : 'Подготовка OCR';
+        status.textContent = `${label}: ${Math.round((progress || 0) * 100)}%`;
+      },
     });
-    if (session !== receiptSession) return;
-    $('#receipt-text').value = text;
-    if (!text.trim()) {
-      status.textContent = 'Текст не распознан. Повторите фото или введите текст вручную.';
+    if (receiptJob !== job || !status.isConnected) return;
+    if (!result.text?.trim() || !(result.confidence >= MIN_RECEIPT_CONFIDENCE)) {
+      status.textContent = 'Низкая разборчивость чека. Переснимите его при хорошем освещении или введите текст вручную.';
       return;
     }
-    reviewReceipt(text);
+    reviewReceipt(result.text, result.lines);
   } catch (error) {
-    if (session === receiptSession && status.isConnected)
+    if (receiptJob === job && status.isConnected)
       status.textContent = `Ошибка OCR: ${error.message || error}. Повторите или введите текст вручную.`;
   } finally {
-    if (button.isConnected) button.disabled = false;
+    if (receiptJob === job) cancelReceiptJob();
   }
 }
 
-function reviewReceipt(text) {
-  receiptRows = parseReceipt(text);
-  if (!receiptRows.length) {
-    const status = $('#receipt-progress');
-    if (status) status.textContent = 'Товарные строки не найдены. Исправьте текст или добавьте строку вручную.';
-    receiptRows.push({ name: '', count: null, uncertain: true });
+function reviewReceipt(text, ocrLines) {
+  const rows = parseReceipt(text, undefined, { ocrLines });
+  if (!rows.length) {
+    $('#receipt-progress').textContent = 'Товарные строки не найдены. Переснимите чек, исправьте текст или добавьте позицию вручную.';
+    return;
   }
-  renderReceiptReview();
+  receiptText = ocrLines ? text : $('#receipt-text').value;
+  cancelReceiptJob();
+  stopReceiptCamera();
+  renderReceiptReview(rows);
 }
 
-function receiptRowValues() {
-  const form = $('#receipt-review');
-  if (!form) return;
-  receiptRows = Array.from(form.querySelectorAll('[data-receipt-row]'), (row) => ({
+function receiptRowValues(form) {
+  return $$('[data-receipt-row]', form).map((row) => ({
     name: row.querySelector('[name="name"]').value,
     count: row.querySelector('[name="count"]').value,
     qty: row.querySelector('[name="qty"]').value,
@@ -1577,57 +1651,99 @@ function receiptRowValues() {
   }));
 }
 
-function renderReceiptReview() {
-  const user = me();
-  if (!user) return;
-  openSheet(`
-    ${sheetHead('Проверьте чек', 'Неизвестные данные необходимо указать по упаковке')}
-    <form id="receipt-review" novalidate>
-      ${receiptRows.map((item, index) => `
-        <fieldset class="receipt-row" data-receipt-row>
-          <legend>Позиция ${index + 1}${item.uncertain ? ' · требуется проверка' : ''}</legend>
-          <label class="form-hint"><input type="checkbox" name="selected" ${item.selected !== false ? 'checked' : ''}> Добавить позицию</label>
-          ${item.raw ? `<p class="form-hint">Строка: ${E(item.raw)}</p>` : ''}
-          <label class="field"><span class="field__label">Название</span><input name="name" value="${E(item.name || '')}" required></label>
-          <div class="field-row">
-            <label class="field"><span class="field__label">Упаковок по чеку</span><input name="count" value="${E(item.count ?? '')}" type="number" min="1" placeholder="Не указано"></label>
-            <label class="field"><span class="field__label">Количество в запасе</span><input name="qty" value="${E(item.qty ?? '')}" type="number" min="0" step="any" placeholder="Укажите" required></label>
-          </div>
-          <div class="field-row">
-            <label class="field"><span class="field__label">Единица запаса</span><select name="unit">${UNITS.map((unit) =>
-              `<option value="${E(unit)}" ${unit === (item.unit || 'шт.') ? 'selected' : ''}>${E(unit)}</option>`).join('')}</select></label>
-            <label class="field"><span class="field__label">Срок годности</span><input name="exp" type="month" value="${E(item.expMonth || '')}" required></label>
-          </div>
-          <label class="field"><span class="field__label">Место</span><select name="place" required>
-            <option value="">Выберите место</option>${user.places.map((place) =>
-              `<option value="${E(place.id)}" ${place.id === item.placeId ? 'selected' : ''}>${E(place.name)}</option>`).join('')}
-          </select></label>
-          <label class="field"><span class="field__label">Повторная покупка</span><select name="target">
-            <option value="new">Новая партия</option>${user.meds.filter((med) =>
-              med.name.toLocaleLowerCase('ru') === String(item.name).trim().toLocaleLowerCase('ru')).map((med) =>
-              `<option value="${E(med.id)}" ${med.id === item.target ? 'selected' : ''}>Пополнить: ${E(med.name)} · до ${E(fmtExpiry(med.exp))}</option>`).join('')}
-          </select></label>
-          <button class="btn btn--ghost btn--sm" type="button" data-action="receipt-remove" data-index="${index}">Убрать строку</button>
-        </fieldset>`).join('')}
-      <div class="form-error" id="receipt-error" role="alert"></div>
-      <button class="btn btn--ghost" type="button" data-action="receipt-add-row">Добавить пропущенную позицию</button>
-      <button class="btn btn--primary" type="submit">Подтвердить и добавить выбранные</button>
-    </form>
-  `);
+function receiptRow(item, user, expanded = false) {
+  return `<section class="receipt-row" data-receipt-row>
+    <div class="receipt-row__actions">
+      <label><input type="checkbox" name="selected" aria-label="Добавить: ${E(item.name || 'новая позиция')}"> Добавить</label>
+      <button class="btn btn--ghost btn--sm" type="button" data-action="receipt-remove">Отклонить</button>
+    </div>
+    <details ${expanded ? 'open' : ''}>
+      <summary><strong>${E(item.name || 'Новая позиция')}</strong>
+        ${item.uncertain ? '<span class="form-hint">Требуется проверка</span>' : ''}
+        ${item.count ? `<span class="form-hint">Упаковок: ${E(item.count)}</span>` : ''}</summary>
+      ${item.raw ? `<p class="form-hint">Строка: ${E(item.raw)}</p>` : ''}
+      ${item.suggestion ? `<p class="form-hint">Похожее название в каталоге: ${E(item.suggestion)}</p>` : ''}
+      <label class="field"><span class="field__label">Название</span><input name="name" value="${E(item.name || '')}" required></label>
+      <div class="field-row">
+        <label class="field"><span class="field__label">Упаковок по чеку</span><input name="count" value="${E(item.count ?? '')}" type="number" min="1" placeholder="Не указано"></label>
+        <label class="field"><span class="field__label">Количество в запасе</span><input name="qty" type="number" min="0" step="any" placeholder="Укажите" required></label>
+      </div>
+      <div class="field-row">
+        <label class="field"><span class="field__label">Единица запаса</span><select name="unit">${UNITS.map((unit) =>
+          `<option value="${E(unit)}" ${unit === 'шт.' ? 'selected' : ''}>${E(unit)}</option>`).join('')}</select></label>
+        <label class="field"><span class="field__label">Срок годности</span><input name="exp" type="month" placeholder="ГГГГ-ММ" required></label>
+      </div>
+      <label class="field"><span class="field__label">Место</span><select name="place" required>
+        <option value="">Выберите место</option>${user.places.map((place) =>
+          `<option value="${E(place.id)}">${E(place.name)}</option>`).join('')}
+      </select></label>
+      <label class="field"><span class="field__label">Повторная покупка</span><select name="target">
+        <option value="new">Новая партия</option>${receiptRefillOptions(item.name || '', user)}
+      </select></label>
+    </details>
+  </section>`;
 }
 
-function confirmReceipt() {
-  receiptRowValues();
+function receiptRefillOptions(name, user) {
+  return user.meds.filter((med) => med.name.toLocaleLowerCase('ru') === name.trim().toLocaleLowerCase('ru')).map((med) =>
+    `<option value="${E(med.id)}">Пополнить: ${E(med.name)} · до ${E(fmtExpiry(med.exp))}</option>`).join('');
+}
+
+function updateReceiptSelection() {
+  const selected = $$('#receipt-review [name="selected"]:checked').length;
+  const submit = $('#receipt-submit');
+  const remaining = receiptPendingRows.length;
+  const next = $('#receipt-next');
+  next.hidden = !remaining;
+  if (remaining) {
+    next.textContent = `Показать ещё ${Math.min(remaining, RECEIPT_PAGE_SIZE)} · осталось ${remaining}`;
+    submit.disabled = true;
+    submit.textContent = 'Сначала покажите все позиции';
+    return;
+  }
+  submit.disabled = !selected;
+  submit.textContent = selected ? `Подтвердить и добавить (${selected})` : 'Выберите позиции для добавления';
+}
+
+function renderReceiptReview(rows, manual = false) {
+  const user = me();
+  if (!user) return;
+  receiptPendingRows = rows.slice(RECEIPT_PAGE_SIZE);
+  openSheet(`
+    ${sheetHead('Проверьте чек', 'Откройте нужные строки, заполните данные по упаковке и отметьте их для добавления')}
+    <form id="receipt-review" novalidate>
+      ${receiptPendingRows.length ? `<p class="form-hint">Найдено позиций: ${rows.length}. Открывайте их частями по ${RECEIPT_PAGE_SIZE}; уже заполненные поля сохраняются.</p>` : ''}
+      <div id="receipt-rows">${rows.slice(0, RECEIPT_PAGE_SIZE).map((item) => receiptRow(item, user, manual)).join('')}</div>
+      <div class="form-error" id="receipt-error" role="alert"></div>
+      <button class="btn btn--ghost" type="button" id="receipt-next" data-action="receipt-next" hidden></button>
+      <button class="btn btn--ghost" type="button" data-action="receipt-add-row">Добавить пропущенную позицию</button>
+      <button class="btn btn--primary" type="submit" id="receipt-submit" disabled>Выберите позиции для добавления</button>
+      <button class="btn btn--ghost" type="button" data-action="receipt-back">Вернуться к фото или тексту</button>
+    </form>
+  `);
+  updateReceiptSelection();
+}
+
+function confirmReceipt(form) {
   const user = me();
   const error = $('#receipt-error');
+  if (receiptPendingRows.length) {
+    error.textContent = 'Перед сохранением покажите оставшиеся позиции чека.';
+    return;
+  }
   let count;
   try {
-    count = applyReceiptRows(user, receiptRows);
+    count = applyReceiptRows(user, receiptRowValues(form));
   } catch (issue) {
     error.textContent = issue.message;
     return;
   }
-  save();
+  try {
+    save();
+  } catch {
+    error.textContent = 'Не удалось сохранить позиции на устройстве.';
+    return;
+  }
   closeSheet();
   currentTab = 'kit';
   renderView();
@@ -1722,9 +1838,9 @@ function onScanSuccess(decodedText, result) {
   if (scanHandled) return;
   const code = String(decodedText || '').trim();
   if (!code) return;
-  const format = String(result?.result?.format?.formatName || '');
+  const format = String(result?.result?.format?.formatName || '').toUpperCase();
   const gs1 = gs1Fields(code);
-  if (format === 'QR_CODE' && !gs1) {
+  if (!gs1 && (format === 'QR_CODE' || /^(?:[a-z][a-z\d+.-]*:|www\.)/i.test(code))) {
     setScanStatus('Произвольный QR-код не является данными о лекарстве. Сканируйте штрихкод или введите данные вручную', 'error');
     return;
   }
@@ -1737,43 +1853,20 @@ function onScanSuccess(decodedText, result) {
   const user = me();
   if (!user) return;
 
-  // Если такой код уже встречался в аптечке — подставляем данные из прошлой карточки
-  const lookup = gs1?.gtin || code;
-  const known = findBarcode(lookup, user.meds, user.confirmedBarcodes || []);
-  const prefill = { barcode: lookup };
-  if (known) {
-    prefill.name = known.name;
-    prefill.unit = known.unit;
-    const catalogEntry = findBarcode(lookup, [], []);
-const pack = String(catalogEntry?.packSize || '').match(
-  /^(\d+)\s*(таблет(?:ка|ки|ок)|капсул(?:а|ы)?|мл|шт\.?)$/i
-);
-
-if (pack && Number(pack[1]) > 0) {
-  prefill.qty = Number(pack[1]);
-
-  const label = pack[2].toLowerCase();
-  prefill.unit = label.startsWith('таб') ? 'таб.'
-    : label.startsWith('капс') ? 'капс.'
-    : label.startsWith('шт') ? 'шт.' : label;
-}
-    if (known.placeId) prefill.placeId = known.placeId;
-    toast('Нашли в аптечке: ' + known.name);
-  } else {
-    toast('Код считан. Укажите название');
-  }
+  const prefill = barcodePrefill(gs1?.gtin || code, user.meds, user.confirmedBarcodes || []);
+  toast(prefill.name ? `Найдено: ${prefill.name}` : 'Код считан. Укажите название');
   openMedForm(null, prefill);
 }
 
 document.addEventListener('visibilitychange', () => {
   const scanner = $('#scanner');
   if (document.hidden && scanner && !scanner.hidden) stopScanner();
-  if (document.hidden && stopPhoto) { stopPhoto(); stopPhoto = null; }
+  if (document.hidden && photoCamera) stopReceiptCamera();
 });
 window.addEventListener('pagehide', () => {
   stopScanner();
-  if (stopPhoto) { stopPhoto(); stopPhoto = null; }
-  cancelOcr().catch(() => {});
+  stopReceiptCamera();
+  cancelReceiptJob();
 });
 
 /* ============================================================
@@ -1823,24 +1916,43 @@ function handleAction(action, element) {
       takeReceiptPhoto();
       break;
     case 'receipt-rotate':
-      receiptRotation = (receiptRotation + 90) % 360;
-      if ($('#receipt-preview')) $('#receipt-preview').style.transform = `rotate(${receiptRotation}deg)`;
+      if (receiptFile && !receiptJob) loadReceiptPhoto(receiptFile, (receiptRotation + 90) % 360);
       break;
     case 'receipt-recognize':
       runReceiptOcr();
       break;
+    case 'receipt-cancel':
+      cancelReceiptJob('Обработка отменена. Можно повторить распознавание или выбрать фото.');
+      if ($('#receipt-preview').hidden) showReceiptPreview();
+      break;
     case 'receipt-parse':
       reviewReceipt($('#receipt-text')?.value || '');
       break;
+    case 'receipt-manual-row':
+      receiptText = $('#receipt-text').value;
+      cancelReceiptJob();
+      stopReceiptCamera();
+      renderReceiptReview([{ uncertain: true }], true);
+      break;
+    case 'receipt-next': {
+      const list = $('#receipt-rows');
+      const firstIndex = list.children.length;
+      const next = receiptPendingRows.splice(0, RECEIPT_PAGE_SIZE);
+      list.insertAdjacentHTML('beforeend', next.map((item) => receiptRow(item, me())).join(''));
+      updateReceiptSelection();
+      list.children[firstIndex]?.querySelector('summary').focus();
+      break;
+    }
     case 'receipt-add-row':
-      receiptRowValues();
-      receiptRows.push({ name: '', count: null, selected: true, uncertain: true });
-      renderReceiptReview();
+      $('#receipt-rows').insertAdjacentHTML('beforeend', receiptRow({ uncertain: true }, me(), true));
+      $('#receipt-rows').lastElementChild.querySelector('[name="name"]').focus();
       break;
     case 'receipt-remove':
-      receiptRowValues();
-      receiptRows.splice(Number(data.index), 1);
-      renderReceiptReview();
+      element.closest('[data-receipt-row]').remove();
+      updateReceiptSelection();
+      break;
+    case 'receipt-back':
+      renderReceiptInput();
       break;
     case 'scan-start':
       closeSheet(false);
@@ -2023,6 +2135,7 @@ function saveDetailReminder(form) {
 }
 
 document.addEventListener('click', (event) => {
+  if (event.target.matches('[data-receipt-file]') && photoCamera) stopReceiptCamera();
   const element = event.target.closest('[data-action]');
   if (!element || element.disabled) return;
   try {
@@ -2053,7 +2166,7 @@ document.addEventListener('submit', (event) => {
     saveDetailReminder(form);
   } else if (form.id === 'receipt-review') {
     event.preventDefault();
-    confirmReceipt();
+    confirmReceipt(form);
   }
   } catch (error) {
     event.preventDefault();
@@ -2083,6 +2196,7 @@ document.addEventListener('change', (event) => {
   } else if (event.target.id === 'scanner-file' && event.target.files?.[0]) {
     const file = event.target.files[0];
     stopScanner();
+    scanHandled = false;
     const scanner = $('#scanner');
     scanner.hidden = false;
     setScanStatus('Читаем код на фото…');
@@ -2090,18 +2204,22 @@ document.addEventListener('change', (event) => {
       onScanSuccess(result.decodedText, { result })).catch((error) =>
       setScanStatus(`Код на фото не найден: ${scanErrorMessage(error)}`, 'error'));
     event.target.value = '';
-  } else if (event.target.id === 'receipt-file' && event.target.files?.[0]) {
+  } else if (event.target.matches('[data-receipt-file]') && event.target.files?.[0]) {
     const file = event.target.files[0];
-    const status = $('#receipt-progress');
-    if (!/^image\/(jpeg|png|webp)$/i.test(file.type) || file.size > 10 * 1024 * 1024) {
-      status.textContent = 'Выберите изображение JPEG, PNG или WebP до 10 МБ';
-      return;
-    }
-    stopPhoto?.();
-    stopPhoto = null;
-    receiptImage = file;
-    receiptRotation = 0;
-    showReceiptPreview();
+    event.target.value = '';
+    loadReceiptPhoto(file);
+  } else if (event.target.matches('#receipt-review [name="selected"]')) {
+    if (event.target.checked) event.target.closest('[data-receipt-row]').querySelector('details').open = true;
+    updateReceiptSelection();
+  } else if (event.target.matches('#receipt-review [name="name"]')) {
+    const row = event.target.closest('[data-receipt-row]');
+    const name = event.target.value.trim();
+    $('summary strong', row).textContent = name || 'Новая позиция';
+    $('[name="selected"]', row).setAttribute('aria-label', `Добавить: ${name || 'новая позиция'}`);
+    const target = $('[name="target"]', row);
+    const previous = target.value;
+    target.innerHTML = `<option value="new">Новая партия</option>${receiptRefillOptions(name, me())}`;
+    if (Array.from(target.options).some((option) => option.value === previous)) target.value = previous;
   }
 });
 
