@@ -7,3 +7,4 @@
 - Escape user-supplied and OCR text before inserting into HTML; validate required fields, quantities and dates. Do not store plaintext passwords or secrets.
 - Use `npm.cmd` on Windows. Run `npm.cmd run build` and `npm.cmd test` before each successful stage commit. Work on `development`; make local stage commits only. Do not push, merge with `main`, reset, or discard user changes without permission.
 - Treat camera/mobile/OCR physical tests as unverified unless actually performed. Camera requires HTTPS or localhost. Keep third-party licensing and attribution accurate.
+- Put domain operations in `js/medications.js`, `schedule.js`, `places.js`, `receipt.js`, `storage.js`, `profile.js`; `app.js` keeps rendering and UI orchestration. Avoid cycles. Use `node scripts/viewport-audit.mjs` with Vite running, and follow `docs/PHONE_TEST_CHECKLIST.md` for real-device acceptance.

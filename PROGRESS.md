@@ -4,7 +4,7 @@
 Build a frontend-only Vanilla JS/Vite MVP from `TiMed_original.html`, preserving the design and existing local data. No backend, invented medical data, or unverified claims of device testing. The complete assignment is in `docs/IMPLEMENTATION.md`.
 
 ## Current stage
-7 — modularization, regression audit and mobile/Pages preview checks in progress; physical Android/iOS scanner and real receipts remain untested. Branch `development`; last pre-stage commit `9eccc21`. Git executable: `C:\Users\user\AppData\Local\Programs\Git\cmd\git.exe`.
+7 — modularization and regression audit committed as `0128a83`; documenting acceptance and remaining limits. Physical Android/iOS scanner and real receipts remain untested. Branch `development`; previous checkpoint `9eccc21`. Git executable: `C:\Users\user\AppData\Local\Programs\Git\cmd\git.exe`.
 
 ## Stage 7 audit (2026-11-29)
 - Extracted date/time/text utilities, profile constants/helpers, place operations, medication/batch/stock/demo operations, reminder lifecycle, user normalization and receipt bulk validation from `js/app.js` into real domain modules. `app.js` keeps view templates, UI event orchestration and scanner/receipt presentation; not a complete split of UI templates into separate modules.
