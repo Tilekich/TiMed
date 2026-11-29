@@ -1,1 +1,13 @@
-[]
+[
+  {
+    "id": "mukaltin-biovit-50mg-10",
+    "barcode": "4700030360070",
+    "name": "Мукалтин",
+    "aliases": ["Mukaltin"],
+    "dosage": "50 мг",
+    "form": "таблетки",
+    "manufacturer": "ОсОО «Биовит»",
+    "packSize": "10 таблеток",
+    "source": "Фото оригинальной упаковки"
+  }
+]
