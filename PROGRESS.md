@@ -4,7 +4,13 @@
 Build a frontend-only Vanilla JS/Vite MVP from `TiMed_original.html`, preserving the design and existing local data. No backend, invented medical data, or unverified claims of device testing. The complete assignment is in `docs/IMPLEMENTATION.md`.
 
 ## Current stage
-7 — modularization and regression audit committed as `0128a83`; documenting acceptance and remaining limits. Physical Android/iOS scanner and real receipts remain untested. Branch `development`; previous checkpoint `9eccc21`. Git executable: `C:\Users\user\AppData\Local\Programs\Git\cmd\git.exe`.
+8 — GitHub-first publication preparation. Branch `development`, last commit `2589271` before privacy rewrite. Tests 15/15 and production build passed. The existing history contains a personal commit email and an account name in local paths; the owner explicitly approved anonymizing local history before publication. GitHub CLI is not installed; GitHub authentication and repository creation have not occurred. Do not run direct Vercel deployment. Physical Android/iOS scanner and real receipts remain untested.
+
+## Stage 8 publication gate (2026-11-29)
+- New plan: public GitHub repository first, preserve commit sequence while anonymizing author metadata and local paths, push `development` and merged `main`; only then connect GitHub Integration on Vercel Hobby. No direct CLI deployment.
+- Added `vercel.json` (Vite, `npm ci`, `npm run build`, `dist`, default `/`), `.vercelignore` to keep source documents/tests out of Vercel build upload while retaining `THIRD_PARTY_NOTICES.md` required by `vite.config.js`, and `.vercel/` to `.gitignore`. GitHub Pages still uses `VITE_BASE_PATH`.
+- Current tree and history scan found no apparent embedded API key/private key, but did find the personal email in every commit author/committer and a Windows account name in historical `README.md`, `PROGRESS.md` and `docs/IMPLEMENTATION.md`. The DOCX core metadata creator is `python-docx`; no actual credentials found. New tree replaces local path references. Public push is blocked until the old commits are anonymized and verified.
+- `npm.cmd test`: 15/15 passed. `npm.cmd run build`: passed, 74 modules. No GitHub remote or publication yet. Next: sanitize local history without losing stages, verify every reachable commit, obtain GitHub authentication, then create public repository and push only after privacy gate passes.
 
 ## Stage 7 audit (2026-11-29)
 - Extracted date/time/text utilities, profile constants/helpers, place operations, medication/batch/stock/demo operations, reminder lifecycle, user normalization and receipt bulk validation from `js/app.js` into real domain modules. `app.js` keeps view templates, UI event orchestration and scanner/receipt presentation; not a complete split of UI templates into separate modules.

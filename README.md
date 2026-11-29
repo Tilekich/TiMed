@@ -15,7 +15,7 @@
 Требуются Node.js 22 и npm 10:
 
 ```powershell
-cd C:\Users\user\TiMed
+cd путь\к\TiMed
 npm.cmd ci
 npm.cmd test
 npm.cmd run dev
