@@ -1744,6 +1744,19 @@ function onScanSuccess(decodedText, result) {
   if (known) {
     prefill.name = known.name;
     prefill.unit = known.unit;
+    const catalogEntry = findBarcode(lookup, [], []);
+const pack = String(catalogEntry?.packSize || '').match(
+  /^(\d+)\s*(таблет(?:ка|ки|ок)|капсул(?:а|ы)?|мл|шт\.?)$/i
+);
+
+if (pack && Number(pack[1]) > 0) {
+  prefill.qty = Number(pack[1]);
+
+  const label = pack[2].toLowerCase();
+  prefill.unit = label.startsWith('таб') ? 'таб.'
+    : label.startsWith('капс') ? 'капс.'
+    : label.startsWith('шт') ? 'шт.' : label;
+}
     if (known.placeId) prefill.placeId = known.placeId;
     toast('Нашли в аптечке: ' + known.name);
   } else {
