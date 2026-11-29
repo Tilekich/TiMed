@@ -4,7 +4,14 @@
 Build a frontend-only Vanilla JS/Vite MVP from `TiMed_original.html`, preserving the design and existing local data. No backend, invented medical data, or unverified claims of device testing. The complete assignment is in `docs/IMPLEMENTATION.md`.
 
 ## Current stage
-9 — post-device-test fixes on `fix/ocr-ios`, branched from fetched `origin/main` at `2ae63d4` (`Update app.js`). `61bc74c` added the Mukaltin catalog entry; `489ab4b` published the standalone catalog asset. `origin/development` is still at `b12f905`. This branch is local; no merge, push or production deployment is authorized.
+9 — post-device-test fixes on `fix/ocr-ios`, branched from fetched `origin/main` at `2ae63d4` (`Update app.js`). `61bc74c` added the Mukaltin catalog entry; `489ab4b` published the standalone catalog asset. `origin/development` is still at `b12f905`. The owner authorized publishing `fix/ocr-ios` for a Vercel Preview after the regression check. Do not merge or push `main`.
+
+## Stage 9 regression review before Preview
+- Reviewed `f00bc17` and restored access to every parsed candidate. The first 16 are shown by default, “Показать ещё” exposes the following batches without resetting edits; the save action is blocked until all batches are visible. Removed the parser's separate 300-source-line cutoff. No storage keys, schema, or migration changed.
+- Refined filtering so plausible short or well-read unknown drug labels are kept without catalog substitution, even when a payment header or subtotal is present. Users still select and confirm explicitly and can add lines manually.
+- Serialized photo preparation, used the native image path first, added a 25 MP source limit before canvas allocation, and release source images after drawing. Failed replacement preserves the previous photo. Native decode peak memory and HEIC support still require physical iOS testing.
+- Changed `js/app.js`, `js/ocr.js`, `js/receipt.js`, `tests/ocr-ios.test.js`, `scripts/viewport-audit.mjs`, `README.md`, `docs/PHONE_TEST_CHECKLIST.md`. Final commands: `npm.cmd test` 28/28; `npm.cmd run build` passed (74 modules); Edge viewport audit 36/36 with no runtime errors. WebKit production-preview smoke: 37 rows opened 16→32→37, first-row edits survived, simulated quota failure left the stored state intact and retry wrote once; JPEG EXIF, PNG, WebP, HEIC fallback, cancel/retry and synthetic OCR passed.
+- Baseline for this follow-up: `f00bc17`. Next: commit the follow-up locally, push only `fix/ocr-ios`, verify its Vercel Preview URL, then test on real phones.
 
 ## Stage 9 device report and fixes
 - The owner reported that a physical smartphone read a regular barcode and found Mukaltin in the JSON catalog. On iPhone, shooting/upload failed, OCR returned 39 meaningless candidates, uncertain rows were preselected, and the expiry field overflowed. The revised build still needs physical retesting.

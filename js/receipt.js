@@ -14,16 +14,19 @@ const PACKAGES = /(?:^|\s)(?:кол(?:-во|ичество)?|qty|quantity)\s*[:.
 const MULTIPLICATION = /(?:^|\s)(\d+)(?:[.,]0+)?\s*[xх×*]\s*(\d+[.,]\d{2})\s*=\s*(\d+[.,]\d{2})(?:\s*(?:сом|KGS))?$/iu;
 
 export const MIN_RECEIPT_CONFIDENCE = 55;
-export const MAX_OCR_ROWS = 16;
+export const RECEIPT_PAGE_SIZE = 16;
 
 function readableName(name) {
   if (/^\d+\s/u.test(name) && (DOSE.test(name) || FORM.test(name))) return false;
   const words = name.match(/\p{L}+/gu) || [];
   const letters = words.join('');
   const noise = name.match(/[^\p{L}\p{N}\s.,%№()+/–-]/gu) || [];
+  const shortName = name.match(/^(?:\p{Script=Latin}|\d){2,5}(?=$|[\s-])|^(?:\p{Script=Cyrillic}|\d){2,5}(?=$|[\s-])/u)?.[0];
+  const hasAbbreviation = shortName && /\p{Lu}/u.test(shortName) && shortName === shortName.toUpperCase() &&
+    !/(.)\1{2,}/u.test(shortName);
   const hasWord = words.some((word) => word.length >= 4 && /[аеёиоуыэюяүөaeiouy]/iu.test(word) &&
     !(/(.)\1{2,}/iu.test(word)) && !(/\p{Script=Latin}/u.test(word) && /\p{Script=Cyrillic}/u.test(word)));
-  return hasWord && letters.length >= 4 && noise.length <= 1 &&
+  return (hasWord || hasAbbreviation) && letters.length >= 2 && noise.length <= 1 &&
     words.filter((word) => word.length === 1).length <= 2;
 }
 
@@ -33,13 +36,13 @@ export function parseReceipt(text, catalog = entries, { ocrLines, limit = Infini
   const source = ocrLines ?? text.split(/\r?\n/).map((line) => ({ text: line }));
   const rows = [];
   let afterTotal = false;
-  for (let index = 0; index < Math.min(source.length, 300); index++) {
+  for (let index = 0; index < source.length; index++) {
     if (rows.length >= limit) break;
     const line = source[index];
     let raw = line.text.normalize('NFKC').replace(/\s+/g, ' ').trim();
     const normalized = normalizeName(raw);
-    if (ocrLines && line.confidence >= 45 && TOTAL.test(normalized)) afterTotal = true;
-    if (afterTotal || !normalized || raw.length > 170 || TOTAL.test(normalized) || SERVICE.test(normalized) ||
+    if (ocrLines && rows.length && line.confidence >= 45 && TOTAL.test(normalized)) afterTotal = true;
+    if (!normalized || raw.length > 170 || TOTAL.test(normalized) || SERVICE.test(normalized) ||
         FISCAL_OR_ADDRESS.test(normalized) ||
         /https?:|www\.|\S+@\S+|\+996|^г\.\s|^\d{1,2}[./-]\d{1,2}[./-]\d{2,4}|^\d{1,2}:\d{2}/iu.test(raw) ||
         (ocrLines && !(line.confidence >= 45))) continue;
@@ -62,12 +65,13 @@ export function parseReceipt(text, catalog = entries, { ocrLines, limit = Infini
     if (!name || !/\p{L}/u.test(name)) continue;
     const match = findName(name, catalog);
     const productDetails = DOSE.test(name) || FORM.test(name);
+    if (afterTotal && !match && !productDetails && !quantity) continue;
     const plainName = name.split(/\s+(?=\d|№)/u, 1)[0];
     const suggestion = !match && readableName(name) && (quantity || hasPrice || productDetails || !ocrLines)
       ? suggestReceiptName(plainName, catalog) : null;
     if (!match && (!readableName(name) || (ocrLines && !(
       ((productDetails || suggestion) && (hasPrice || quantity)) ||
-      (line.confidence >= 75 && (hasPrice || quantity) && !/\b\d{5,}\b/u.test(name))
+      (line.confidence >= 75 && (hasPrice || quantity || productDetails) && !/\b\d{5,}\b/u.test(name))
     )))) continue;
 
     let count = Number(quantity?.[1] ?? quantity?.[2]);

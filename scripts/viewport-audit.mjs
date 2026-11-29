@@ -113,19 +113,25 @@ try {
       const stock = first.querySelector('[name="qty"]');
       stock.value = '7';
       rows()[1].querySelector('[data-action="receipt-remove"]').click();
-      const rejected = rows().length === 15 && stock.value === '7' && !submit.disabled;
+      const rejected = rows().length === 15 && stock.value === '7';
+      const blockedWithHiddenRows = submit.disabled;
+      click('receipt-next');
+      const remainingShown = rows().length === 19 &&
+        rows()[18].querySelector('[name="name"]').value === 'Тестовая позиция 20 50 мг' &&
+        stock.value === '7' && !submit.disabled;
       panel().scrollTop = panel().scrollHeight;
       const scrolled = panel().scrollTop > 0 && submit.getBoundingClientRect().bottom <= panel().getBoundingClientRect().bottom;
       click('close-sheet');
       return { viewport: innerWidth, scrollWidth: document.documentElement.scrollWidth,
         controlsOutside: Number(!medMonthFits) + Number(!inputFits) + Number(!reviewMonthFits),
-        capped, initialSelection, disabledAtStart, rejected, scrolled };
+        capped, initialSelection, disabledAtStart, rejected, blockedWithHiddenRows, remainingShown, scrolled };
     })()`);
     results.push({ width, tab: 'receipt-and-month', ...forms });
   }
   console.log(JSON.stringify({ results, errors }, null, 2));
   if (errors.length || results.some((row) => row.scrollWidth > row.viewport + 1 || row.controlsOutside || row.navigationFits === false ||
-      (row.tab === 'receipt-and-month' && (!row.capped || row.initialSelection || !row.disabledAtStart || !row.rejected || !row.scrolled))))
+      (row.tab === 'receipt-and-month' && (!row.capped || row.initialSelection || !row.disabledAtStart ||
+        !row.rejected || !row.blockedWithHiddenRows || !row.remainingShown || !row.scrolled))))
     process.exitCode = 1;
 } finally {
   socket?.close();

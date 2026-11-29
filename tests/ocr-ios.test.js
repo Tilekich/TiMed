@@ -2,12 +2,12 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { barcodePrefill } from '../js/catalog.js';
 import { gs1Fields } from '../js/barcode.js';
-import { recognizeReceipt } from '../js/ocr.js';
-import { parseReceipt, applyReceiptRows, MAX_OCR_ROWS } from '../js/receipt.js';
+import { prepareReceiptImage, recognizeReceipt } from '../js/ocr.js';
+import { parseReceipt, applyReceiptRows, RECEIPT_PAGE_SIZE } from '../js/receipt.js';
 
-const ocr = (lines) => parseReceipt(lines.map(([text]) => text).join('\n'), undefined, {
+const ocr = (lines, limit) => parseReceipt(lines.map(([text]) => text).join('\n'), undefined, {
   ocrLines: lines.map(([text, confidence]) => ({ text, confidence })),
-  limit: MAX_OCR_ROWS,
+  limit,
 });
 
 test('noisy OCR keeps credible lines and rejects low-confidence text, garbage and footer', () => {
@@ -77,9 +77,66 @@ test('package quantities use explicit labels or consistent price arithmetic, not
   assert.equal(rows[1].name, 'Второе 10 таблеток');
 });
 
-test('review limits long OCR receipts to a bounded list', () => {
-  const rows = ocr(Array.from({ length: 45 }, (_, i) => [`Строка ${i + 1} 25 мг 17.00`, 90]));
-  assert.equal(rows.length, MAX_OCR_ROWS);
+test('long receipts preserve candidates past the first review page and source line 300', () => {
+  const lines = Array.from({ length: 305 }, (_, i) => [`Строка ${i + 1} 25 мг 17.00`, 90]);
+  assert.equal(ocr(lines, RECEIPT_PAGE_SIZE).length, RECEIPT_PAGE_SIZE);
+  const rows = ocr(lines);
+  assert.equal(rows.length, 305);
+  assert.equal(rows.at(-1).name, 'Строка 305 25 мг');
+});
+
+test('short unknown names or readable products without prices survive receipt headers and subtotals', () => {
+  const rows = ocr([
+    ['Оплата 120.00', 92],
+    ['АЦЦ 120.00', 91],
+    ['ИТОГО 120.00', 93],
+    ['Неизвестный 20 мг', 92],
+    ['Футер 93.00', 94],
+  ]);
+  assert.deepEqual(rows.map(({ name, catalogId, selected }) => [name, catalogId, selected]), [
+    ['АЦЦ', null, false], ['Неизвестный 20 мг', null, false],
+  ]);
+});
+
+test('large photo decode is serialized and oversized sources are released before using a canvas', async (t) => {
+  const controller = new AbortController();
+  let nativeLoads = 0;
+  let finishBitmap;
+  let startBitmap;
+  const bitmapStarted = new Promise((resolve) => { startBitmap = resolve; });
+  const released = [];
+  const formerImage = globalThis.Image;
+  const formerBitmap = globalThis.createImageBitmap;
+  t.after(() => {
+    if (formerImage === undefined) delete globalThis.Image;
+    else globalThis.Image = formerImage;
+    if (formerBitmap === undefined) delete globalThis.createImageBitmap;
+    else globalThis.createImageBitmap = formerBitmap;
+  });
+  globalThis.Image = class {
+    set src(value) {
+      this.number = ++nativeLoads;
+      this.naturalWidth = this.naturalHeight = 6000;
+      queueMicrotask(() => { if (this.number === 1) this.onerror(); else this.onload(); });
+    }
+    removeAttribute() { released.push(`image ${this.number}`); }
+  };
+  globalThis.createImageBitmap = () => {
+    startBitmap();
+    return new Promise((resolve) => { finishBitmap = resolve; });
+  };
+  const file = new Blob(['test'], { type: 'image/jpeg' });
+  const first = prepareReceiptImage(file, 0, controller.signal);
+  const firstRejected = assert.rejects(first, { name: 'AbortError' });
+  await bitmapStarted;
+  controller.abort();
+  const second = prepareReceiptImage(file);
+  const secondRejected = assert.rejects(second, /выше 25 Мп/);
+  await Promise.resolve();
+  assert.equal(nativeLoads, 1);
+  finishBitmap({ width: 6000, height: 6000, close: () => released.push('bitmap') });
+  await Promise.all([firstRejected, secondRejected]);
+  assert.deepEqual(released, ['image 1', 'bitmap', 'image 2']);
 });
 
 test('barcode prefill uses Mukaltin pack size rather than zero stock and leaves expiry blank', () => {

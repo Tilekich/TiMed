@@ -14,7 +14,7 @@ import { startBarcode, stopBarcode, barcodeCameras, decodeBarcodeFile, gs1Fields
 import { capturePhoto, photoToBlob } from './camera.js';
 import { prepareReceiptImage, recognizeReceipt } from './ocr.js';
 import workerPath from 'tesseract.js/dist/worker.min.js?url';
-import { parseReceipt, applyReceiptRows, MAX_OCR_ROWS, MIN_RECEIPT_CONFIDENCE } from './receipt.js';
+import { parseReceipt, applyReceiptRows, RECEIPT_PAGE_SIZE, MIN_RECEIPT_CONFIDENCE } from './receipt.js';
 import { hashPassword, findLocalProfile, createLocalProfile, ROLES, GOALS, roleById, goalById,
   firstName, initials } from './profile.js';
 import { TABS, updateTabbar } from './navigation.js';
@@ -54,6 +54,7 @@ let receiptImage = null;
 let receiptPreviewUrl = null;
 let receiptRotation = 0;
 let receiptText = '';
+let receiptPendingRows = [];
 let receiptJob = null;
 let photoCamera = null;
 
@@ -1459,6 +1460,7 @@ function cleanupReceipt() {
   receiptImage = null;
   receiptRotation = 0;
   receiptText = '';
+  receiptPendingRows = [];
 }
 
 function openReceipt() {
@@ -1467,6 +1469,7 @@ function openReceipt() {
 }
 
 function renderReceiptInput() {
+  receiptPendingRows = [];
   openSheet(`
     ${sheetHead('Аптечный чек', 'Для длинного чека снимайте товарные строки по частям')}
     <label class="field"><span class="field__label">Фото из галереи</span>
@@ -1484,7 +1487,7 @@ function renderReceiptInput() {
     <button class="btn btn--ghost" id="receipt-cancel" type="button" data-action="receipt-cancel" hidden>Отменить обработку</button>
     <p id="receipt-progress" class="form-hint" role="status"></p>
     <label class="field"><span class="field__label">Или введите текст чека вручную</span>
-      <textarea id="receipt-text" rows="5" placeholder="Перепишите строки с лекарствами">${E(receiptText)}</textarea></label>
+      <textarea id="receipt-text" rows="5" maxlength="25000" placeholder="Перепишите строки с лекарствами">${E(receiptText)}</textarea></label>
     <button class="btn btn--ghost" type="button" data-action="receipt-parse">Проверить текст</button>
     <button class="btn btn--ghost" type="button" data-action="receipt-manual-row">Добавить позицию вручную</button>
     <p class="form-hint">Фото обрабатывается в браузере. Модели OCR могут загружаться из интернета.</p>
@@ -1492,14 +1495,14 @@ function renderReceiptInput() {
   showReceiptPreview();
 }
 
-function showReceiptPreview() {
+function showReceiptPreview(showImage = true) {
   if (receiptPreviewUrl) URL.revokeObjectURL(receiptPreviewUrl);
-  receiptPreviewUrl = receiptImage ? URL.createObjectURL(receiptImage) : null;
+  receiptPreviewUrl = showImage && receiptImage ? URL.createObjectURL(receiptImage) : null;
   const image = $('#receipt-preview');
   if (!image) return;
   if (receiptPreviewUrl) image.src = receiptPreviewUrl;
   else image.removeAttribute('src');
-  image.hidden = $('#receipt-recognize').hidden = $('#receipt-rotate').hidden = !receiptImage;
+  image.hidden = $('#receipt-recognize').hidden = $('#receipt-rotate').hidden = !receiptPreviewUrl;
 }
 
 function setReceiptBusy(busy) {
@@ -1529,6 +1532,7 @@ async function openReceiptCamera() {
   if (!video) return;
   cancelReceiptJob();
   stopReceiptCamera();
+  showReceiptPreview();
   const camera = new AbortController();
   photoCamera = camera;
   const status = $('#receipt-progress');
@@ -1567,11 +1571,7 @@ async function takeReceiptPhoto() {
 async function loadReceiptPhoto(file, rotation = 0) {
   cancelReceiptJob();
   stopReceiptCamera();
-  if (file !== receiptFile) {
-    receiptFile = receiptImage = null;
-    receiptRotation = 0;
-    showReceiptPreview();
-  }
+  showReceiptPreview(false);
   const job = new AbortController();
   receiptJob = job;
   const status = $('#receipt-progress');
@@ -1583,12 +1583,15 @@ async function loadReceiptPhoto(file, rotation = 0) {
     receiptFile = file;
     receiptImage = image;
     receiptRotation = rotation;
-    showReceiptPreview();
     status.textContent = '';
   } catch (error) {
-    if (receiptJob === job && status.isConnected) status.textContent = error.message;
+    if (receiptJob === job && status.isConnected)
+      status.textContent = receiptImage ? `${error.message} Предыдущее фото сохранено.` : error.message;
   } finally {
-    if (receiptJob === job) cancelReceiptJob();
+    if (receiptJob === job) {
+      cancelReceiptJob();
+      showReceiptPreview();
+    }
   }
 }
 
@@ -1624,7 +1627,7 @@ async function runReceiptOcr() {
 }
 
 function reviewReceipt(text, ocrLines) {
-  const rows = parseReceipt(text, undefined, { ocrLines, limit: MAX_OCR_ROWS + 1 });
+  const rows = parseReceipt(text, undefined, { ocrLines });
   if (!rows.length) {
     $('#receipt-progress').textContent = 'Товарные строки не найдены. Переснимите чек, исправьте текст или добавьте позицию вручную.';
     return;
@@ -1632,7 +1635,7 @@ function reviewReceipt(text, ocrLines) {
   receiptText = ocrLines ? text : $('#receipt-text').value;
   cancelReceiptJob();
   stopReceiptCamera();
-  renderReceiptReview(rows.slice(0, MAX_OCR_ROWS), rows.length > MAX_OCR_ROWS);
+  renderReceiptReview(rows);
 }
 
 function receiptRowValues(form) {
@@ -1689,29 +1692,45 @@ function receiptRefillOptions(name, user) {
 function updateReceiptSelection() {
   const selected = $$('#receipt-review [name="selected"]:checked').length;
   const submit = $('#receipt-submit');
+  const remaining = receiptPendingRows.length;
+  const next = $('#receipt-next');
+  next.hidden = !remaining;
+  if (remaining) {
+    next.textContent = `Показать ещё ${Math.min(remaining, RECEIPT_PAGE_SIZE)} · осталось ${remaining}`;
+    submit.disabled = true;
+    submit.textContent = 'Сначала покажите все позиции';
+    return;
+  }
   submit.disabled = !selected;
   submit.textContent = selected ? `Подтвердить и добавить (${selected})` : 'Выберите позиции для добавления';
 }
 
-function renderReceiptReview(rows, truncated = false, manual = false) {
+function renderReceiptReview(rows, manual = false) {
   const user = me();
   if (!user) return;
+  receiptPendingRows = rows.slice(RECEIPT_PAGE_SIZE);
   openSheet(`
     ${sheetHead('Проверьте чек', 'Откройте нужные строки, заполните данные по упаковке и отметьте их для добавления')}
     <form id="receipt-review" novalidate>
-      ${truncated ? `<p class="form-hint">Показаны первые ${MAX_OCR_ROWS} позиций. Остальные внесите вручную или обработайте следующую часть чека отдельно.</p>` : ''}
-      <div id="receipt-rows">${rows.map((item) => receiptRow(item, user, manual)).join('')}</div>
+      ${receiptPendingRows.length ? `<p class="form-hint">Найдено позиций: ${rows.length}. Открывайте их частями по ${RECEIPT_PAGE_SIZE}; уже заполненные поля сохраняются.</p>` : ''}
+      <div id="receipt-rows">${rows.slice(0, RECEIPT_PAGE_SIZE).map((item) => receiptRow(item, user, manual)).join('')}</div>
       <div class="form-error" id="receipt-error" role="alert"></div>
+      <button class="btn btn--ghost" type="button" id="receipt-next" data-action="receipt-next" hidden></button>
       <button class="btn btn--ghost" type="button" data-action="receipt-add-row">Добавить пропущенную позицию</button>
       <button class="btn btn--primary" type="submit" id="receipt-submit" disabled>Выберите позиции для добавления</button>
       <button class="btn btn--ghost" type="button" data-action="receipt-back">Вернуться к фото или тексту</button>
     </form>
   `);
+  updateReceiptSelection();
 }
 
 function confirmReceipt(form) {
   const user = me();
   const error = $('#receipt-error');
+  if (receiptPendingRows.length) {
+    error.textContent = 'Перед сохранением покажите оставшиеся позиции чека.';
+    return;
+  }
   let count;
   try {
     count = applyReceiptRows(user, receiptRowValues(form));
@@ -1904,6 +1923,7 @@ function handleAction(action, element) {
       break;
     case 'receipt-cancel':
       cancelReceiptJob('Обработка отменена. Можно повторить распознавание или выбрать фото.');
+      if ($('#receipt-preview').hidden) showReceiptPreview();
       break;
     case 'receipt-parse':
       reviewReceipt($('#receipt-text')?.value || '');
@@ -1912,8 +1932,17 @@ function handleAction(action, element) {
       receiptText = $('#receipt-text').value;
       cancelReceiptJob();
       stopReceiptCamera();
-      renderReceiptReview([{ uncertain: true }], false, true);
+      renderReceiptReview([{ uncertain: true }], true);
       break;
+    case 'receipt-next': {
+      const list = $('#receipt-rows');
+      const firstIndex = list.children.length;
+      const next = receiptPendingRows.splice(0, RECEIPT_PAGE_SIZE);
+      list.insertAdjacentHTML('beforeend', next.map((item) => receiptRow(item, me())).join(''));
+      updateReceiptSelection();
+      list.children[firstIndex]?.querySelector('summary').focus();
+      break;
+    }
     case 'receipt-add-row':
       $('#receipt-rows').insertAdjacentHTML('beforeend', receiptRow({ uncertain: true }, me(), true));
       $('#receipt-rows').lastElementChild.querySelector('[name="name"]').focus();

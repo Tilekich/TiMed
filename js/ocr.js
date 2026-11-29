@@ -1,6 +1,8 @@
 import Tesseract from 'tesseract.js';
 
 const APPLE_FORMAT = /^image\/hei[cf](?:-sequence)?$/i;
+const MAX_SOURCE_PIXELS = 25_000_000;
+let pendingPreparation = Promise.resolve();
 
 function checkAborted(signal) {
   if (signal?.aborted) throw new DOMException('Распознавание отменено', 'AbortError');
@@ -51,14 +53,7 @@ export async function recognizeReceipt(image, {
   }
 }
 
-async function decodePhoto(file, signal) {
-  // Native decoders apply JPEG EXIF orientation; a manual rotation is applied later.
-  if (typeof createImageBitmap === 'function') {
-    try {
-      const bitmap = await createImageBitmap(file, { imageOrientation: 'from-image' });
-      return { image: bitmap, width: bitmap.width, height: bitmap.height, release: () => bitmap.close() };
-    } catch { /* Older WebKit and Apple image formats can require the image element. */ }
-  }
+async function loadNativePhoto(file, signal) {
   checkAborted(signal);
   const image = new Image();
   const url = URL.createObjectURL(file);
@@ -86,7 +81,27 @@ async function decodePhoto(file, signal) {
   }
 }
 
-export async function prepareReceiptImage(file, rotation = 0, signal) {
+async function decodePhoto(file, signal) {
+  try {
+    // Draw the native image directly rather than allocating a full-size ImageBitmap first.
+    return await loadNativePhoto(file, signal);
+  } catch (error) {
+    checkAborted(signal);
+    if (typeof createImageBitmap !== 'function') throw error;
+    const bitmap = await createImageBitmap(file, { imageOrientation: 'from-image' });
+    return { image: bitmap, width: bitmap.width, height: bitmap.height, release: () => bitmap.close() };
+  }
+}
+
+export function prepareReceiptImage(file, rotation = 0, signal) {
+  // ImageBitmap cannot be interrupted mid-decode. Wait for one request to release
+  // its buffers before decoding another; superseded requests check the signal first.
+  const preparation = pendingPreparation.then(() => preparePhoto(file, rotation, signal));
+  pendingPreparation = preparation.catch(() => {});
+  return preparation;
+}
+
+async function preparePhoto(file, rotation, signal) {
   checkAborted(signal);
   if (!file?.size || file.size > 20 * 1024 * 1024) {
     throw new Error('Выберите фото размером до 20 МБ');
@@ -104,11 +119,15 @@ export async function prepareReceiptImage(file, rotation = 0, signal) {
       ? 'Браузер не открыл HEIC/HEIF. Выберите JPEG или сделайте снимок через камеру в приложении.'
       : 'Не удалось открыть фото. Выберите другое изображение JPEG, PNG или WebP.');
   }
-  const canvas = document.createElement('canvas');
+  let canvas;
   try {
     checkAborted(signal);
     const { image, width, height } = decoded;
     if (!width || !height) throw new Error('Пустое изображение');
+    if (width * height > MAX_SOURCE_PIXELS) {
+      throw new Error('Разрешение фото выше 25 Мп. Выберите меньший размер или снимите чек по частям.');
+    }
+    canvas = document.createElement('canvas');
     const long = Math.max(width, height);
     const short = Math.min(width, height);
     // Reserve more pixels for a narrow receipt; Safari canvases and OCR memory stay bounded.
@@ -127,6 +146,8 @@ export async function prepareReceiptImage(file, rotation = 0, signal) {
     ctx.rotate(rotation * Math.PI / 180);
     ctx.drawImage(image, -w / 2, -h / 2, w, h);
     ctx.restore();
+    decoded.release();
+    decoded = null;
     // Work in strips rather than relying on Canvas filter support in Safari.
     for (let y = 0; y < canvas.height; y += 256) {
       checkAborted(signal);
@@ -145,7 +166,7 @@ export async function prepareReceiptImage(file, rotation = 0, signal) {
     if (!blob) throw new Error('Не удалось подготовить фото');
     return blob;
   } finally {
-    decoded.release();
-    canvas.width = canvas.height = 0;
+    decoded?.release();
+    if (canvas) canvas.width = canvas.height = 0;
   }
 }
