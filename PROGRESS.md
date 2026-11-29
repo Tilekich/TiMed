@@ -4,12 +4,13 @@
 Build a frontend-only Vanilla JS/Vite MVP from `TiMed_original.html`, preserving the design and existing local data. No backend, invented medical data, or unverified claims of device testing. The complete assignment is in `docs/IMPLEMENTATION.md`.
 
 ## Current stage
-9 — production release of the OCR and iOS fixes. The owner authorized merging `fix/ocr-ios` (`d5922f7`) into `main` and pushing to GitHub for Vercel production. Keep `fix/ocr-ios` as the backup and Preview branch. Physical iPhone acceptance and recognition of a real pharmacy receipt are pending.
+9 — OCR and iOS fixes are live in production at [timed-omega.vercel.app](https://timed-omega.vercel.app/). Release merge: `5d1a5c4` on `main`. `fix/ocr-ios` remains at `d5922f7` as the backup and Preview branch. Physical iPhone acceptance and recognition of a real pharmacy receipt are pending.
 
 ## Stage 9 production release
 - The remote backup branch `origin/fix/ocr-ios` was checked at `d5922f7`. Its [Vercel Preview](https://timed-git-fix-ocr-ios-tilekich-s-projects.vercel.app/) served the reviewed app, OCR worker/WASM and Mukaltin catalog over HTTPS.
-- Release base: `main` at `2ae63d4`. Use the GitHub integration to deploy the merge to [TiMed production](https://timed-omega.vercel.app/). No workflow or deployment settings changed.
+- Merged `fix/ocr-ios` into `main` from `2ae63d4`, then pushed `5d1a5c4` to GitHub. [Vercel deployment](https://vercel.com/tilekich-s-projects/timed/B3LgmGzwGKU99ikYaC8i38867FTz) reported success. No workflow or deployment settings changed.
 - Pre-release verification on the merged tree: `npm.cmd test` passed 28/28; `npm.cmd run build` passed with 74 modules. Original HTML, medication catalog and storage module match the release base.
+- Public production HTTPS served the expected HTML, JS, CSS, OCR worker, WASM and standalone medication catalog with HTTP 200. Verified the Mukaltin EAN `4700030360070`. WebKit smoke on production passed synthetic receipt OCR, JPEG EXIF and manual rotation, PNG/WebP, HEIC fallback, cancel/reselect and explicit-save gating.
 - Physical iPhone acceptance and OCR of real pharmacy receipts remain **pending**. Run `docs/PHONE_TEST_CHECKLIST.md` on production, including the native camera/gallery, HEIC, expiry control, cancel/retry, a long receipt, and explicitly selected saves.
 
 ## Stage 9 regression review before Preview
