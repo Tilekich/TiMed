@@ -1,0 +1,12 @@
+TiMed_original.html
+docs/
+tests/
+scripts/
+.github/
+AGENTS.md
+PROGRESS.md
+README.md
+*.docx
+*.dbml
+*.log
+.env*
