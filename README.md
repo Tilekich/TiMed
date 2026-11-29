@@ -57,7 +57,11 @@ npm.cmd run dev
 
 ## GitHub Pages
 
-После согласования репозитория и разрешения на публикацию: настройте **Settings → Pages → Build and deployment → GitHub Actions**; workflow `.github/workflows/deploy.yml` выполняет `npm ci`, тесты, сборку с `VITE_BASE_PATH=/<repo>/` и публикацию `dist` при push в `main` или ручном запуске. Для специального репозитория `<owner>.github.io` вместо этого нужен путь `/`. Сборка с тестовым `/timed-test/` и локальный preview отдали JS, CSS, каталог, worker и WASM с HTTP 200; реальная публикация Pages не проверялась. Модели `rus` и `eng` скачиваются с CDN при первом OCR (их URL ответили HEAD 200), доступность на реальном телефоне требует проверки. Проект ничего не отправлял: merge и push — только с разрешения.
+Исходный код опубликован в [Tilekich/TiMed](https://github.com/Tilekich/TiMed), ветки `main` и `development` сохранены. Чтобы дополнительно включить GitHub Pages: **Settings → Pages → Build and deployment → GitHub Actions**; workflow `.github/workflows/deploy.yml` выполняет `npm ci`, тесты, сборку с `VITE_BASE_PATH=/<repo>/` и публикацию `dist` при push в `main` или ручном запуске. Для специального репозитория `<owner>.github.io` вместо этого нужен путь `/`. Сборка с тестовым `/timed-test/` и локальный preview отдали JS, CSS, каталог, worker и WASM с HTTP 200; публичная публикация Pages пока не проверялась.
+
+## Vercel
+
+Репозиторий подключён к проекту `timed` через GitHub Integration на бесплатном тарифе Hobby. Production branch — `main`; остальные ветки получают Preview Deployments при новых push. Настройки в `vercel.json` и проекте: Vite, `npm ci`, `npm run build`, `dist`, базовый путь `/` по умолчанию. Повторный деплой: `git push origin main` после нового коммита или **Deployments → Redeploy** в Vercel; локальный `vercel deploy` не используется. Для preview отправьте новый коммит в `development`. Из проекта не публикуются исходные документы, тесты и локальные файлы; публичным результатом является только `dist`. OCR-модели `rus` и `eng` загружаются с CDN при первом использовании.
 
 ## Источники и дальнейшая работа
 
