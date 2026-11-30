@@ -1,7 +1,7 @@
 import { monthEnd, nonnegative, daysLeft, dateKey, uid, addDays } from './utils.js';
 import { makePlaces } from './places.js';
 
-export const UNITS = ['таб.', 'капс.', 'мл', 'шт.', 'капли', 'саше'];
+export const UNITS = ['таб.', 'капс.', 'мл', 'г', 'шт.', 'капли', 'саше'];
 export const LOW_STOCK = 5;
 export const EXPIRY_WINDOW = 60;
 
