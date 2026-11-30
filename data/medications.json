@@ -1,3 +1,4 @@
+
 [
   {
     "id": "mukaltin-biovit-50mg-10",
@@ -9,60 +10,58 @@
     "manufacturer": "ОсОО «Биовит»",
     "packSize": "10 таблеток",
     "source": "Фото оригинальной упаковки"
-  }
-]
-
-[
+  },
   {
-    "name": "Coral Burdock Root",
-    "brand": "Coral Club",
-    "manufacturer": "Bio International, Inc.",
-    "country": "USA",
-    "category": "БАД",
-    "form": "Капсулы",
-    "dosage": null,
-    "packageQuantity": 90,
+    "id": "coral-burdock-root-90",
     "barcode": null,
     "qrCode": "https://www.coral-club.com/qr/91860/",
+    "name": "Coral Burdock Root",
     "aliases": ["Корень лопуха", "Burdock Root"],
-    "source": "Original packaging photo"
+    "dosage": "",
+    "form": "капсулы",
+    "manufacturer": "Bio International, Inc.",
+    "brand": "Coral Club",
+    "category": "БАД",
+    "packSize": "90 капсул",
+    "source": "Фото оригинальной упаковки"
   },
   {
-    "name": "Artromarine + MSM",
-    "brand": "Marine Health",
-    "manufacturer": "КазБАД",
-    "country": "Kazakhstan",
-    "category": "БАД",
-    "form": "Капсулы",
-    "dosage": null,
-    "packageQuantity": null,
+    "id": "artromarine-msm",
     "barcode": "4870247590017",
+    "name": "Artromarine + MSM",
     "aliases": ["Артромарин", "Артромарин МСМ"],
-    "source": "Original packaging photo"
+    "dosage": "",
+    "form": "капсулы",
+    "manufacturer": "ТОО «КазБАД»",
+    "brand": "Marine Health",
+    "category": "БАД",
+    "packSize": "",
+    "source": "Фото оригинальной упаковки"
   },
   {
-    "name": "Ashitaba",
-    "brand": "Marine Health",
-    "manufacturer": "Akyldy Food Supplements",
-    "country": "Kazakhstan",
-    "category": "БАД",
-    "form": "Капсулы",
-    "dosage": "1000 мг на 3 капсулы",
-    "packageQuantity": null,
+    "id": "ashitaba-marine-health",
     "barcode": "4870247590383",
-    "aliases": ["Ашитаба", "Ашитаба порошок"],
-    "source": "Original packaging photo"
+    "name": "Ashitaba",
+    "aliases": ["Ашитаба"],
+    "dosage": "1000 мг на 3 капсулы",
+    "form": "капсулы",
+    "manufacturer": "Akyldy Food Supplements",
+    "brand": "Marine Health",
+    "category": "БАД",
+    "packSize": "",
+    "source": "Фото оригинальной упаковки"
   },
   {
-    "name": "Collagen 100% Natural",
-    "brand": "Marine Health",
-    "manufacturer": "SAGA PHARM",
-    "country": "Kazakhstan",
-    "category": "БАД",
-    "form": "Порошок",
-    "packageWeight": "150 г",
+    "id": "collagen-marine-health-150g",
     "barcode": "4870247590239",
+    "name": "Collagen 100% Natural",
     "aliases": ["Коллаген", "Collagen"],
-    "source": "Original packaging photo"
+    "dosage": "",
+    "form": "порошок",
+    "manufacturer": "SAGA PHARM",
+    "brand": "Marine Health",
+    "category": "БАД",
+    "packSize": "150 г",
+    "source": "Фото оригинальной упаковки"
   }
 ]
