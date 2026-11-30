@@ -1,5 +1,6 @@
 let currentRelease = null;
 let claimSequence = 0;
+let scannerCapture = Promise.resolve();
 
 export async function claimCamera(release) {
   const request = ++claimSequence;
@@ -11,6 +12,203 @@ export async function claimCamera(release) {
 
 export function relinquishCamera(release) {
   if (currentRelease === release) currentRelease = null;
+}
+
+function labelFacing(label) {
+  if (/\b(front|user|facetime)\b|фронт|передн|avant|frontal|前面|前置/i.test(label)) return 'user';
+  if (/\b(back|rear|environment)\b|задн|тылов|arrière|rück|trasera|traseira|背面|後面|后置/i.test(label)) return 'environment';
+  return '';
+}
+
+function lensPriority(label) {
+  if (/dual|triple|двойн|тройн/i.test(label)) return 1;
+  return /ultra|telephoto|macro|сверхшир|телефото|макро/i.test(label) ? 2 : 0;
+}
+
+async function scannerDevices(media, facing, diagnostics) {
+  try {
+    const devices = await media.enumerateDevices();
+    const unique = new Map();
+    for (const device of devices) {
+      if (device.kind !== 'videoinput' || !device.deviceId) continue;
+      if (!unique.get(device.deviceId)?.label) unique.set(device.deviceId, device);
+    }
+    return [...unique.values()].filter(({ label }) => !labelFacing(label) || labelFacing(label) === facing)
+      .sort((a, b) => Number(!labelFacing(a.label)) - Number(!labelFacing(b.label)) ||
+        lensPriority(a.label) - lensPriority(b.label));
+  } catch (error) {
+    diagnostics({ stage: 'enumerate', error });
+    return [];
+  }
+}
+
+function stopStream(stream) {
+  stream?.getTracks().forEach((track) => track.stop());
+}
+
+function checkScannerCanceled(signal) {
+  if (signal?.aborted) throw new DOMException('Camera request canceled', 'AbortError');
+}
+
+function requestScannerStream(media, video, signal) {
+  // A permission prompt itself cannot be aborted. Do not overlap native requests;
+  // release a stale result before the next camera gets its turn.
+  const pending = scannerCapture.then(async () => {
+    checkScannerCanceled(signal);
+    const stream = await media.getUserMedia({ video, audio: false });
+    if (signal.aborted) stopStream(stream);
+    checkScannerCanceled(signal);
+    return stream;
+  });
+  scannerCapture = pending.then(() => {}, () => {});
+  return pending;
+}
+
+function waitForScannerFrame(video, signal) {
+  return new Promise((resolve, reject) => {
+    let frame;
+    let settled = false;
+    const timeout = setTimeout(() => finish(reject, new DOMException('No video frame', 'TimeoutError')), 4000);
+    const abort = () => finish(reject, new DOMException('Camera request canceled', 'AbortError'));
+    const failed = () => finish(reject, new DOMException('Video playback failed', 'NotReadableError'));
+    const ready = () => {
+      if (video.readyState >= 2 && video.videoWidth && video.videoHeight && !video.paused) finish(resolve);
+    };
+    function finish(callback, value) {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timeout);
+      signal.removeEventListener('abort', abort);
+      video.removeEventListener('error', failed);
+      video.removeEventListener('playing', ready);
+      video.removeEventListener('loadeddata', ready);
+      if (frame !== undefined) video.cancelVideoFrameCallback?.(frame);
+      callback(value);
+    }
+    if (signal.aborted) { abort(); return; }
+    signal.addEventListener('abort', abort, { once: true });
+    video.addEventListener('error', failed, { once: true });
+    Promise.resolve().then(() => video.play()).then(() => {
+      if (settled) return;
+      if (typeof video.requestVideoFrameCallback === 'function') {
+        frame = video.requestVideoFrameCallback(() => finish(resolve));
+      } else {
+        video.addEventListener('playing', ready);
+        video.addEventListener('loadeddata', ready);
+        ready();
+      }
+    }, (error) => finish(reject, error));
+  });
+}
+
+async function scannerFocus(track, diagnostics, signal) {
+  try {
+    const modes = track.getCapabilities?.().focusMode;
+    if (modes?.includes('continuous')) {
+      const constraints = track.getConstraints?.() || {};
+      await track.applyConstraints({ ...constraints, advanced: [...(constraints.advanced || []), { focusMode: 'continuous' }] });
+      if (!signal.aborted) diagnostics({ stage: 'focus', detail: track.getSettings?.().focusMode || 'requested' });
+    } else {
+      diagnostics({ stage: 'focus', detail: 'browser-default' });
+    }
+  } catch (error) {
+    if (!signal.aborted) diagnostics({ stage: 'focus', error });
+  }
+}
+
+export async function openScannerCamera(video, facing, {
+  signal, previousDeviceId, diagnostics = () => {}, onEnded = () => {},
+  media = globalThis.navigator?.mediaDevices,
+} = {}) {
+  if (!media?.getUserMedia) throw new DOMException('getUserMedia unavailable', 'NotSupportedError');
+  checkScannerCanceled(signal);
+  const owner = new AbortController();
+  let stream;
+  let track;
+  const ended = () => { stop(); onEnded(); };
+  const releaseStream = () => {
+    track?.removeEventListener('ended', ended);
+    if (stream && video.srcObject === stream) video.srcObject = null;
+    stopStream(stream);
+    stream = track = null;
+  };
+  function stop() {
+    owner.abort();
+    releaseStream();
+    signal?.removeEventListener('abort', stop);
+    relinquishCamera(stop);
+  }
+  signal?.addEventListener('abort', stop, { once: true });
+  try {
+    if (!await claimCamera(stop)) throw new DOMException('Camera request superseded', 'AbortError');
+    const captureSignal = owner.signal;
+    checkScannerCanceled(captureSignal);
+    const attempts = [];
+    const tried = new Set();
+    const addDevices = (devices, excludeId) => {
+      for (const device of devices) {
+        if (device.deviceId === excludeId || tried.has(device.deviceId)) continue;
+        tried.add(device.deviceId);
+        attempts.push({ name: 'deviceId', device, constraints: { deviceId: { exact: device.deviceId } } });
+      }
+    };
+    if (previousDeviceId) addDevices(await scannerDevices(media, facing, diagnostics), previousDeviceId);
+    attempts.push({ name: 'facingMode exact', constraints: { facingMode: { exact: facing } } });
+    let fallbacksAdded = false;
+    let lastError;
+    while (attempts.length || !fallbacksAdded) {
+      checkScannerCanceled(captureSignal);
+      if (!attempts.length) {
+        fallbacksAdded = true;
+        addDevices(await scannerDevices(media, facing, diagnostics));
+        attempts.push({ name: 'facingMode ideal', constraints: { facingMode: { ideal: facing } } });
+      }
+      const { name, device, constraints } = attempts.shift();
+      let stage = 'getUserMedia';
+      try {
+        stream = await requestScannerStream(media, { ...constraints, width: { ideal: 1280 }, height: { ideal: 720 } }, captureSignal);
+        checkScannerCanceled(captureSignal);
+        track = stream.getVideoTracks()[0];
+        if (!track) throw new DOMException('No video track', 'NotFoundError');
+        const settings = track.getSettings?.() || {};
+        const label = track.label || device?.label || '';
+        const actualFacing = settings.facingMode || labelFacing(label);
+        if (actualFacing ? actualFacing !== facing : name !== 'facingMode exact') {
+          throw new DOMException('Unexpected camera direction', 'OverconstrainedError');
+        }
+        diagnostics({ stage, method: name, label });
+        // Prefer a named main lens over a virtual group, ultra-wide or telephoto.
+        if (facing === 'environment' && name === 'facingMode exact' && lensPriority(label)) {
+          const alternatives = await scannerDevices(media, facing, diagnostics);
+          const main = alternatives.filter((item) => labelFacing(item.label) === facing && !lensPriority(item.label));
+          const before = attempts.length;
+          addDevices(main, settings.deviceId);
+          if (attempts.length > before) { releaseStream(); continue; }
+        }
+        checkScannerCanceled(captureSignal);
+        stage = 'preview';
+        video.muted = true;
+        video.playsInline = true;
+        video.srcObject = stream;
+        await waitForScannerFrame(video, captureSignal);
+        if (track.readyState === 'ended') throw new DOMException('Camera track ended', 'NotReadableError');
+        track.addEventListener('ended', ended, { once: true });
+        diagnostics({ stage, method: name, detail: `${video.videoWidth}×${video.videoHeight}` });
+        void scannerFocus(track, diagnostics, captureSignal);
+        return { stream, stop, deviceId: settings.deviceId || device?.deviceId };
+      } catch (error) {
+        releaseStream();
+        checkScannerCanceled(captureSignal);
+        diagnostics({ stage, method: name, error });
+        if (stage === 'getUserMedia' && ['NotAllowedError', 'SecurityError'].includes(error.name)) throw error;
+        lastError = error;
+      }
+    }
+    throw lastError;
+  } catch (error) {
+    stop();
+    throw error;
+  }
 }
 
 export async function capturePhoto(video, signal) {

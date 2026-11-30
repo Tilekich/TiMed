@@ -10,7 +10,7 @@ import { validatePlace, canDeletePlace, makePlaces, placeOf,
   upsertPlace, removePlace } from './places.js';
 import { intakeChange, sortedReminders, isTaken, takenToday, addReminder,
   removeReminder as removeReminderRecord } from './schedule.js';
-import { startBarcode, stopBarcode, barcodeCameras, decodeBarcodeFile, gs1Fields } from './barcode.js';
+import { startBarcode, decodeBarcodeFile, gs1Fields } from './barcode.js';
 import { capturePhoto, photoToBlob } from './camera.js';
 import { prepareReceiptImage, recognizeReceipt } from './ocr.js';
 import workerPath from 'tesseract.js/dist/worker.min.js?url';
@@ -45,7 +45,8 @@ let onboarding = null;
 let sheetHideTimer = null;
 let lastFocusedElement = null;
 let toastTimer = null;
-let scannerSession = 0;
+let scannerJob = null;
+let lastScannerDevice = null;
 let scanHandled = false;
 let editingMedId = null;
 let pendingPlaceId = null;
@@ -1762,68 +1763,77 @@ function setScanStatus(text, kind) {
 }
 
 function scanErrorMessage(error) {
-  const text = String(error && (error.name || error.message) || error || '');
-  if (/NotAllowed|Permission|denied/i.test(text)) {
+  switch (error?.name) {
+  case 'NotAllowedError':
+  case 'SecurityError':
     return 'Доступ к камере запрещён. Разрешите его в настройках браузера или введите вручную';
+  case 'NotFoundError':
+  case 'OverconstrainedError':
+    return 'Выбранная камера недоступна. Переключите камеру или загрузите фото кода';
+  case 'NotReadableError':
+  case 'AbortError':
+    return 'Камера не запустилась или занята. Повторите попытку или загрузите фото';
+  case 'TimeoutError':
+    return 'Камера открылась, но не передаёт видео. Повторите попытку или загрузите фото';
+  case 'NotSupportedError':
+    return 'Камера требует HTTPS или браузер с поддержкой getUserMedia';
+  default:
+    return 'Не удалось запустить сканер. Загрузите фото кода или введите данные вручную';
   }
-  if (/NotFound|DevicesNotFound|no camera|Requested device not found/i.test(text)) {
-    return 'Камера не найдена. Введите данные вручную';
-  }
-  if (/NotReadable|TrackStart|in use/i.test(text)) {
-    return 'Камера занята другим приложением';
-  }
-  return 'Не удалось запустить камеру. Введите данные вручную';
 }
 
-async function releaseCamera() {
-  await stopBarcode();
+function scanDiagnostic({ stage, method, label, detail, error }) {
+  const log = $('#scanner-log');
+  const reason = error && [error.name || 'Error', error.constraint].filter(Boolean).join(' — ');
+  const line = [stage, method, label, detail, reason].filter(Boolean).join(' · ');
+  const lines = log.textContent.trimEnd().split('\n');
+  if (lines.at(-1) !== line) log.textContent = [...lines.slice(-23), line].join('\n') + '\n';
 }
 
-async function startScanner(cameraId = '') {
+async function startScanner(facing = 'environment', tryAnother = false) {
   const scanner = $('#scanner');
   const frame = $('#scanner-frame');
-  if (!scanner) return;
-
-  scannerSession += 1;
-  const session = scannerSession;
+  const video = $('#scanner-video');
+  const previousDeviceId = tryAnother && lastScannerDevice?.facing === facing ? lastScannerDevice.id : undefined;
+  scannerJob?.abort();
+  const job = new AbortController();
+  scannerJob = job;
   scanHandled = false;
-  await releaseCamera();
-  if (session !== scannerSession) return;
+  lastScannerDevice = null;
 
   scanner.hidden = false;
   scanner.setAttribute('aria-hidden', 'false');
-  if (frame) frame.classList.remove('is-live');
+  frame.classList.remove('is-live');
+  $('#scanner-camera').value = facing;
+  $('#scanner-log').textContent = `Камера: ${facing === 'user' ? 'передняя' : 'задняя'}\n`;
   setScanStatus('Запрос доступа к камере…');
 
-  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-    setScanStatus('Камера доступна только по HTTPS. Введите данные вручную', 'error');
-    return;
-  }
-
   try {
-    await startBarcode('reader', onScanSuccess, cameraId);
-    if (session !== scannerSession) {
-      await releaseCamera();
-      return;
-    }
-    if (frame) frame.classList.add('is-live');
-    setScanStatus('Сканируйте штрих-код');
-    const select = $('#scanner-camera');
-    try {
-      const cameras = await barcodeCameras();
-      if (select && session === scannerSession) {
-        select.innerHTML = `<option value="">Задняя камера</option>${cameras.map((camera) =>
-          `<option value="${E(camera.id)}"${camera.id === cameraId ? ' selected' : ''}>${E(camera.label)}</option>`).join('')}`;
-      }
-    } catch { /* Device enumeration is optional. */ }
+    const id = await startBarcode(video, onScanSuccess, facing, {
+      signal: job.signal, previousDeviceId,
+      diagnostics: (entry) => { if (scannerJob === job) scanDiagnostic(entry); },
+      onEnded() {
+        if (scannerJob !== job) return;
+        frame.classList.remove('is-live');
+        scanDiagnostic({ stage: 'preview', detail: 'track ended' });
+        setScanStatus('Камера отключилась. Повторите попытку или загрузите фото', 'error');
+        job.abort();
+      },
+    });
+    if (scannerJob !== job || job.signal.aborted) return;
+    lastScannerDevice = { facing, id };
+    frame.classList.add('is-live');
+    setScanStatus('Наведите камеру на код. Если он размыт, отодвиньте упаковку.');
   } catch (error) {
-    if (session !== scannerSession) return;
+    if (scannerJob !== job || job.signal.aborted) return;
+    scanDiagnostic({ stage: 'scanner', error });
     setScanStatus(scanErrorMessage(error), 'error');
   }
 }
 
 function stopScanner() {
-  scannerSession += 1;
+  scannerJob?.abort();
+  scannerJob = null;
   const scanner = $('#scanner');
   const frame = $('#scanner-frame');
   if (frame) frame.classList.remove('is-live');
@@ -1831,7 +1841,24 @@ function stopScanner() {
     scanner.hidden = true;
     scanner.setAttribute('aria-hidden', 'true');
   }
-  releaseCamera().catch(() => {});
+}
+
+async function scanFile(file) {
+  stopScanner();
+  const job = new AbortController();
+  scannerJob = job;
+  scanHandled = false;
+  const scanner = $('#scanner');
+  scanner.hidden = false;
+  scanner.setAttribute('aria-hidden', 'false');
+  $('#scanner-log').textContent = '';
+  setScanStatus('Читаем код на фото…');
+  try {
+    const result = await decodeBarcodeFile(file);
+    if (scannerJob === job) onScanSuccess(result.decodedText, { result });
+  } catch {
+    if (scannerJob === job) setScanStatus('Код на фото не найден. Выберите более чёткий снимок или введите код вручную', 'error');
+  }
 }
 
 function onScanSuccess(decodedText, result) {
@@ -1963,7 +1990,7 @@ function handleAction(action, element) {
       openMedForm();
       break;
     case 'scan-retry':
-      startScanner($('#scanner-camera')?.value || '');
+      startScanner($('#scanner-camera').value, true);
       break;
     case 'scan-cancel':
       stopScanner();
@@ -2195,15 +2222,8 @@ document.addEventListener('change', (event) => {
     startScanner(event.target.value);
   } else if (event.target.id === 'scanner-file' && event.target.files?.[0]) {
     const file = event.target.files[0];
-    stopScanner();
-    scanHandled = false;
-    const scanner = $('#scanner');
-    scanner.hidden = false;
-    setScanStatus('Читаем код на фото…');
-    releaseCamera().then(() => decodeBarcodeFile('reader', file)).then((result) =>
-      onScanSuccess(result.decodedText, { result })).catch((error) =>
-      setScanStatus(`Код на фото не найден: ${scanErrorMessage(error)}`, 'error'));
     event.target.value = '';
+    scanFile(file);
   } else if (event.target.matches('[data-receipt-file]') && event.target.files?.[0]) {
     const file = event.target.files[0];
     event.target.value = '';

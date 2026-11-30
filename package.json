@@ -19,7 +19,7 @@
   "description": "",
   "type": "module",
   "dependencies": {
-    "html5-qrcode": "^2.3.8",
+    "html5-qrcode": "2.3.8",
     "tesseract.js": "^7.0.0"
   },
   "devDependencies": {
