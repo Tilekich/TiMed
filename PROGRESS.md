@@ -4,11 +4,11 @@
 Build a frontend-only Vanilla JS/Vite MVP from `TiMed_original.html`, preserving the design and existing local data. No backend, invented medical data, or unverified claims of device testing. The complete assignment is in `docs/IMPLEMENTATION.md`.
 
 ## Current stage
-10 — authorized production rollout of the iOS scanner fix. `fix/ios-scanner` is published at `769853f`; `backup/pre-ios-scanner` preserves the pre-release `main` at `582e994`. The new scanner's camera and autofocus have **not** yet been tested on a physical iPhone 13 Pro Max.
+10 — iOS scanner fix is live at [timed-omega.vercel.app](https://timed-omega.vercel.app/), release merge `b2c07bb`. `fix/ios-scanner` is published at `769853f`; `backup/pre-ios-scanner` preserves the pre-release `main` at `582e994`. The new scanner's camera and autofocus have **not** yet been tested on a physical iPhone 13 Pro Max.
 
 ## Stage 10 production release
 - Pushed the fix and rollback branches to GitHub, fast-forwarded local `main` to `582e994`, and merged `fix/ios-scanner` without conflicts. The merged tree passed `npm.cmd test` (33/33), `npm.cmd run build` (76 modules), and the Git whitespace check. The catalog, OCR module and original HTML match pre-release `main`.
-- The existing GitHub integration deploys `main` to [TiMed production](https://timed-omega.vercel.app/). No Vercel settings or workflows were changed.
+- Pushed release merge `b2c07bb` to `main`; [the Vercel production deployment](https://vercel.com/tilekich-s-projects/timed/G3YxG8npHUUijP6YKoQ5MnQnED29) succeeded via GitHub integration. The app, JS/CSS, decoder chunk, OCR worker/WASM and catalog returned HTTP 200 on the public HTTPS domain. The catalog still contains five entries, including Mukaltin. On production, Edge passed scanner switching, fallback and code detection with synthetic video; WebKit passed barcode scanning from files. No Vercel settings or workflows were changed.
 - Pending: physical iPhone 13 Pro Max Safari camera, switching and optical focus; Android phone regression and OCR of a real receipt. Follow `docs/PHONE_TEST_CHECKLIST.md`.
 
 ## Stage 10 scanner fix
