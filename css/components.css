@@ -1608,6 +1608,7 @@
   max-width: 480px;
   margin: 0 auto;
   display: flex;
+  overflow-y: auto;
   flex-direction: column;
   padding: calc(16px + var(--safe-t)) 20px calc(20px + var(--safe-b));
   color: #fff;
@@ -1724,6 +1725,21 @@
 }
 .scanner__status.is-error { color: #FFB4A6; }
 .scanner__status.is-ok { color: var(--care-bright); }
+.scanner__diagnostics {
+  width: 100%;
+  max-width: 320px;
+  color: rgba(255, 255, 255, .8);
+  font-size: 12px;
+  text-align: left;
+}
+.scanner__diagnostics summary { cursor: pointer; }
+.scanner__diagnostics pre {
+  max-height: 100px;
+  margin: 6px 0 0;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
 .scanner__foot {
   width: 100%;
   max-width: 340px;

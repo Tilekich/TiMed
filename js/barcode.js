@@ -1,9 +1,4 @@
-import { Html5Qrcode, Html5QrcodeSupportedFormats as F } from 'html5-qrcode';
-import { claimCamera, relinquishCamera } from './camera.js';
-
-const FORMATS = [F.EAN_13, F.EAN_8, F.UPC_A, F.UPC_E, F.DATA_MATRIX, F.QR_CODE];
-let scanner = null;
-let generation = 0;
+import { openScannerCamera } from './camera.js';
 
 export function gs1Fields(text) {
   // Decoders may emit an AIM prefix, FNC1 as ASCII GS, or only the element string.
@@ -42,47 +37,64 @@ export function gs1Fields(text) {
   return output;
 }
 
-export async function stopBarcode() {
-  generation++;
-  const active = scanner;
-  scanner = null;
-  if (!active) return;
-  try { if (active.isScanning) await active.stop(); } catch { /* Already stopped. */ }
-  try { active.clear(); } catch { /* Already cleared. */ }
-  relinquishCamera(stopBarcode);
-}
-
-export async function startBarcode(readerId, onDecoded, cameraId) {
-  if (!await claimCamera(stopBarcode)) return;
-  const request = ++generation;
-  const instance = new Html5Qrcode(readerId, { formatsToSupport: FORMATS, useBarCodeDetectorIfSupported: true, verbose: false });
-  scanner = instance;
+export async function startBarcode(video, onDecoded, facing, options) {
+  const camera = await openScannerCamera(video, facing, options);
   try {
-    await instance.start(cameraId || { facingMode: 'environment' }, { fps: 10 }, (text, result) => {
-      if (request === generation) onDecoded(text, result);
-    }, () => {});
-    if (request !== generation) {
-      try { await instance.stop(); } catch { /* Canceled before start completed. */ }
-      try { instance.clear(); } catch { /* No camera to clear. */ }
-      relinquishCamera(stopBarcode);
-    }
+    // The pinned library's canvas decoder reuses ZXing and native BarcodeDetector
+    // without asking html5-qrcode to open the camera a second time.
+    const { createFrameDecoder } = await import('./barcode-decoder.js');
+    if (options.signal.aborted || video.srcObject !== camera.stream) throw new DOMException('Camera stopped', 'AbortError');
+    const decoder = createFrameDecoder(options.diagnostics);
+    scanVideoFrames(video, camera.stream, decoder, onDecoded, options);
+    return camera.deviceId;
   } catch (error) {
-    if (scanner === instance) scanner = null;
-    try { instance.clear(); } catch { /* Nothing to clear. */ }
-    relinquishCamera(stopBarcode);
+    camera.stop();
+    if (!options.signal.aborted) options.diagnostics({ stage: 'decoder', error });
     throw error;
   }
 }
 
-export async function barcodeCameras() {
-  return Html5Qrcode.getCameras();
+function scanVideoFrames(video, stream, decoder, onDecoded, { signal, diagnostics }) {
+  const canvas = document.createElement('canvas');
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  if (!ctx) throw new Error('Canvas unavailable');
+  let timer;
+  let busy = false;
+  const active = () => !signal.aborted && video.srcObject === stream;
+  function stop() {
+    clearTimeout(timer);
+    signal.removeEventListener('abort', stop);
+    if (!busy) canvas.width = canvas.height = 0;
+  }
+  async function scan() {
+    if (!active()) { stop(); return; }
+    busy = true;
+    try {
+      if (video.readyState >= 2 && video.videoWidth && video.videoHeight) {
+        const scale = Math.min(1, 1280 / Math.max(video.videoWidth, video.videoHeight));
+        const width = Math.max(1, Math.round(video.videoWidth * scale));
+        const height = Math.max(1, Math.round(video.videoHeight * scale));
+        if (canvas.width !== width || canvas.height !== height) {
+          canvas.width = width;
+          canvas.height = height;
+        }
+        ctx.drawImage(video, 0, 0, width, height);
+        const result = await decoder.decodeAsync(canvas).catch(() => null); // An empty frame is normal.
+        if (result && active()) onDecoded(result.text, { result });
+      }
+    } catch (error) {
+      diagnostics({ stage: 'decoder', error });
+    } finally {
+      busy = false;
+      if (active()) timer = setTimeout(scan, 125);
+      else stop();
+    }
+  }
+  signal.addEventListener('abort', stop, { once: true });
+  timer = setTimeout(scan, 0);
 }
 
-export async function decodeBarcodeFile(readerId, file) {
-  const instance = new Html5Qrcode(readerId, { formatsToSupport: FORMATS, verbose: false });
-  try {
-    return await instance.scanFileV2(file, false);
-  } finally {
-    try { instance.clear(); } catch { /* Nothing to clear. */ }
-  }
+export async function decodeBarcodeFile(file) {
+  const { decodeFile } = await import('./barcode-decoder.js');
+  return decodeFile(file);
 }

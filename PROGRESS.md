@@ -4,7 +4,18 @@
 Build a frontend-only Vanilla JS/Vite MVP from `TiMed_original.html`, preserving the design and existing local data. No backend, invented medical data, or unverified claims of device testing. The complete assignment is in `docs/IMPLEMENTATION.md`.
 
 ## Current stage
-9 — OCR and iOS fixes are live in production at [timed-omega.vercel.app](https://timed-omega.vercel.app/). Release merge: `5d1a5c4` on `main`. `fix/ocr-ios` remains at `d5922f7` as the backup and Preview branch. Physical iPhone acceptance and recognition of a real pharmacy receipt are pending.
+10 — authorized production rollout of the iOS scanner fix. `fix/ios-scanner` is published at `769853f`; `backup/pre-ios-scanner` preserves the pre-release `main` at `582e994`. The new scanner's camera and autofocus have **not** yet been tested on a physical iPhone 13 Pro Max.
+
+## Stage 10 production release
+- Pushed the fix and rollback branches to GitHub, fast-forwarded local `main` to `582e994`, and merged `fix/ios-scanner` without conflicts. The merged tree passed `npm.cmd test` (33/33), `npm.cmd run build` (76 modules), and the Git whitespace check. The catalog, OCR module and original HTML match pre-release `main`.
+- The existing GitHub integration deploys `main` to [TiMed production](https://timed-omega.vercel.app/). No Vercel settings or workflows were changed.
+- Pending: physical iPhone 13 Pro Max Safari camera, switching and optical focus; Android phone regression and OCR of a real receipt. Follow `docs/PHONE_TEST_CHECKLIST.md`.
+
+## Stage 10 scanner fix
+- The old selector exposed raw device IDs, duplicated the default rear option, and delegated `getUserMedia` and rendering to html5-qrcode. Now the selector has front and rear only; native capture distinguishes device access, video playback and decoding, checks the first frame, and stops rejected or superseded streams. It prefers a named main lens over virtual/ultra-wide/telephoto options when available; retry can use another rear lens. Continuous autofocus is requested only when advertised. Actual lens selection and optical focus are pending physical tests.
+- `js/camera.js`, `js/barcode.js`, `js/barcode-decoder.js`, `js/app.js`, `index.html`, `css/components.css`: added native capture, two-way switching, local diagnostics, and live frame decoding. The same html5-qrcode release is pinned in `package.json`/`package-lock.json` because the public start API cannot consume an existing stream; the dedicated decoder module reuses its bundled ZXing/BarcodeDetector, with no second dependency. EAN-13, QR and Data Matrix behavior, file scan, the existing catalog and OCR module are preserved.
+- Tests on the scanner branch: `npm.cmd test` 33/33 (five new native-camera tests in `tests/scanner-camera.test.js`); `npm.cmd run build` passed, 76 modules. Edge audit: 36/36, no runtime errors. Edge with a synthetic video stream and a mobile viewport passed failed default-rear fallback, front/back switching, alternate rear retry, focus constraint requests, live EAN-13/QR/GS1 Data Matrix through bundled ZXing, track release and receipt-camera capture. WebKit on Windows passed image barcode and synthetic receipt OCR tests; its media capture API was unavailable for the live-video test.
+- The user's pre-fix physical iPhone 13 Pro Max Safari test found only the front camera working; Android worked in that baseline. `README.md` and the checklist describe the two options and diagnostics.
 
 ## Stage 9 production release
 - The remote backup branch `origin/fix/ocr-ios` was checked at `d5922f7`. Its [Vercel Preview](https://timed-git-fix-ocr-ios-tilekich-s-projects.vercel.app/) served the reviewed app, OCR worker/WASM and Mukaltin catalog over HTTPS.

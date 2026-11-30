@@ -67,7 +67,7 @@
       </div>
 
       <div class="scanner__frame" id="scanner-frame">
-        <div class="scan__reader" id="reader"></div>
+        <div class="scan__reader"><video id="scanner-video" autoplay muted playsinline aria-hidden="true"></video></div>
         <div class="scan__shelf" aria-hidden="true">
           <span></span><span></span><span></span>
         </div>
@@ -86,8 +86,15 @@
       <p class="scanner__status" id="scanner-status" role="status">Запрос доступа к камере…</p>
       <label class="field" style="color:white;max-width:320px;margin:8px auto">
         <span class="field__label">Камера</span>
-        <select id="scanner-camera"><option value="">Задняя камера</option></select>
+        <select id="scanner-camera">
+          <option value="environment">Задняя камера</option>
+          <option value="user">Передняя камера</option>
+        </select>
       </label>
+      <details class="scanner__diagnostics">
+        <summary>Диагностика камеры</summary>
+        <pre id="scanner-log"></pre>
+      </details>
     </div>
 
     <footer class="scanner__foot">
