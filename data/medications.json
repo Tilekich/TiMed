@@ -11,3 +11,58 @@
     "source": "Фото оригинальной упаковки"
   }
 ]
+
+[
+  {
+    "name": "Coral Burdock Root",
+    "brand": "Coral Club",
+    "manufacturer": "Bio International, Inc.",
+    "country": "USA",
+    "category": "БАД",
+    "form": "Капсулы",
+    "dosage": null,
+    "packageQuantity": 90,
+    "barcode": null,
+    "qrCode": "https://www.coral-club.com/qr/91860/",
+    "aliases": ["Корень лопуха", "Burdock Root"],
+    "source": "Original packaging photo"
+  },
+  {
+    "name": "Artromarine + MSM",
+    "brand": "Marine Health",
+    "manufacturer": "КазБАД",
+    "country": "Kazakhstan",
+    "category": "БАД",
+    "form": "Капсулы",
+    "dosage": null,
+    "packageQuantity": null,
+    "barcode": "4870247590017",
+    "aliases": ["Артромарин", "Артромарин МСМ"],
+    "source": "Original packaging photo"
+  },
+  {
+    "name": "Ashitaba",
+    "brand": "Marine Health",
+    "manufacturer": "Akyldy Food Supplements",
+    "country": "Kazakhstan",
+    "category": "БАД",
+    "form": "Капсулы",
+    "dosage": "1000 мг на 3 капсулы",
+    "packageQuantity": null,
+    "barcode": "4870247590383",
+    "aliases": ["Ашитаба", "Ашитаба порошок"],
+    "source": "Original packaging photo"
+  },
+  {
+    "name": "Collagen 100% Natural",
+    "brand": "Marine Health",
+    "manufacturer": "SAGA PHARM",
+    "country": "Kazakhstan",
+    "category": "БАД",
+    "form": "Порошок",
+    "packageWeight": "150 г",
+    "barcode": "4870247590239",
+    "aliases": ["Коллаген", "Collagen"],
+    "source": "Original packaging photo"
+  }
+]
