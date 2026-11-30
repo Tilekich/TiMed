@@ -50,13 +50,15 @@ export function barcodePrefill(code, meds = [], mappings = [], catalog = entries
   prefill.name = known?.name || entry.name;
   if (known?.unit) prefill.unit = known.unit;
   if (known?.placeId) prefill.placeId = known.placeId;
-    if (!prefill.unit && entry?.form) {
+      if (!prefill.unit && entry?.form) {
     const form = entry.form.toLowerCase();
 
     if (form.includes('капсул')) prefill.unit = 'капс.';
     else if (form.includes('таблет')) prefill.unit = 'таб.';
     else if (form.includes('порош')) prefill.unit = 'г';
-    }
+  }
+
+  const pack = String(entry?.packSize || '').match(/^(\d+)\s*(таблет(?:ка|ки|ок)|капсул(?:а|ы)?|мл|г|шт\.?)$/i);
   if (pack && Number.isSafeInteger(Number(pack[1])) && Number(pack[1]) > 0) {
     prefill.qty = Number(pack[1]);
     const label = pack[2].toLowerCase();
