@@ -44,7 +44,7 @@ export async function startBarcode(video, onDecoded, facing, options) {
     // without asking html5-qrcode to open the camera a second time.
     const { createFrameDecoder } = await import('./barcode-decoder.js');
     if (options.signal.aborted || video.srcObject !== camera.stream) throw new DOMException('Camera stopped', 'AbortError');
-    const decoder = createFrameDecoder(options.diagnostics);
+    const decoder = createFrameDecoder(options.diagnostics, options.qrOnly);
     scanVideoFrames(video, camera.stream, decoder, onDecoded, options);
     return camera.deviceId;
   } catch (error) {
@@ -94,7 +94,7 @@ function scanVideoFrames(video, stream, decoder, onDecoded, { signal, diagnostic
   timer = setTimeout(scan, 0);
 }
 
-export async function decodeBarcodeFile(file) {
+export async function decodeBarcodeFile(file, qrOnly = false) {
   const { decodeFile } = await import('./barcode-decoder.js');
-  return decodeFile(file);
+  return decodeFile(file, qrOnly);
 }

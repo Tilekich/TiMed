@@ -1,5 +1,7 @@
 import { defineConfig } from 'vite';
 import { copyFileSync, mkdirSync } from 'node:fs';
+import fiscalReceipt from './api/fiscal-receipt.js';
+import { FISCAL_API_PATH } from './js/fiscal-ticket.js';
 
 const coreFiles = [
   'tesseract-core-lstm.wasm.js', 'tesseract-core-lstm.wasm',
@@ -22,6 +24,14 @@ for (const [packageName, licenseName] of [
 copyFileSync('THIRD_PARTY_NOTICES.md', 'public/licenses/THIRD_PARTY_NOTICES.md');
 copyFileSync('data/medications.json', 'public/data/medications.json');
 
+function mountFiscalReceipt(server) {
+  server.middlewares.use((req, res, next) => {
+    if (req.url.split('?')[0] === FISCAL_API_PATH) return fiscalReceipt(req, res);
+    next();
+  });
+}
+
 export default defineConfig({
   base: process.env.VITE_BASE_PATH || '/',
+  plugins: [{ name: 'timed-fiscal-receipt-local', configureServer: mountFiscalReceipt, configurePreviewServer: mountFiscalReceipt }],
 });
