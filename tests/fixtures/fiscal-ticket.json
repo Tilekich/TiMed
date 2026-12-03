@@ -1,0 +1,17 @@
+{
+  "id": "synthetic-ticket-1",
+  "type": 3,
+  "dateTime": "2026-01-10T19:15:00Z",
+  "tin": "00000000000001",
+  "fnSerialNumber": "0000000000000002",
+  "crRegisterNumber": "0000000000000003",
+  "fdNumber": 4,
+  "documentFiscalMark": "5",
+  "operationType": 1,
+  "ticketTotalSum": 4700,
+  "crData": { "cashierName": "Тестовый кассир", "locationAddress": "Тестовый адрес" },
+  "items": [
+    { "goodNomenclatureCode": "001", "goodName": "МУКАЛТИН 50мг №10 табл", "goodQuantity": 2, "goodPrice": 1800, "goodCost": 3600 },
+    { "goodNomenclatureCode": "002", "goodName": "АСКОРБИНОВАЯ К-ТА 1г №10 табл С ГЛЮКОЗОЙ ЭКО", "goodQuantity": 1, "goodPrice": 1100, "goodCost": 1100 }
+  ]
+}

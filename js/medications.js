@@ -36,17 +36,17 @@ export function sortMeds(meds) {
     priority[statusOf(a).key] - priority[statusOf(b).key] || a.name.localeCompare(b.name, 'ru'));
 }
 
-export function logPurchase(user, med, qty, kind) {
+export function logPurchase(user, med, qty, kind, purchase) {
   if (!med || !qty) return;
-  const day = dateKey();
+  const day = purchase?.date ?? dateKey();
   const last = user.purchases.at(-1);
-  if (last && last.medId === med.id && last.kind === kind && last.date === day) {
+  if (!purchase && last && last.medId === med.id && last.kind === kind && last.date === day) {
     last.qty += qty;
     last.at = new Date().toISOString();
     return;
   }
   user.purchases.push({
-    id: uid(), date: day, at: new Date().toISOString(), medId: med.id,
+    id: uid(), date: day, at: purchase?.at ?? new Date().toISOString(), medId: med.id,
     name: med.name, qty, unit: med.unit, kind
   });
 }
