@@ -7,7 +7,7 @@ Build a frontend-only Vanilla JS/Vite MVP from `TiMed_original.html`, preserving
 
 14 — Scanner zoom slider. The shared scanner uses one range input below the frame, with the reported camera bounds and step (`any` when no step is reported). The readout reflects the track settings; rapid input keeps the latest value and spaces hardware calls by at least 120 ms after the previous call. No zoom control appears when the camera exposes no usable range.
 
-- Local: 45/45 tests and production build; Edge synthetic video verified fractional zoom, rapid input without overlapping calls, autofocus constraints, matching crop, EAN-13, fiscal QR and an unsupported-zoom camera. Publish to `development` Preview only; production `main` remains `152fc20`. Physical mobile verification is pending.
+- Verified: 45/45 tests and production build. The [public development Preview](https://timed-git-development-tilekich-s-projects.vercel.app/) serves `232b1d0`; Edge synthetic video verified fractional zoom, rapid input without overlapping calls, autofocus constraints, matching crop, EAN-13, fiscal QR and an unsupported-zoom camera on the deployed Preview. Production `main` remains `152fc20`. Physical mobile verification is pending.
 
 ### Stage 13
 
