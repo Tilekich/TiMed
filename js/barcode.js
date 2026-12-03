@@ -46,12 +46,21 @@ export async function startBarcode(video, onDecoded, facing, options) {
     if (options.signal.aborted || video.srcObject !== camera.stream) throw new DOMException('Camera stopped', 'AbortError');
     const decoder = createFrameDecoder(options.diagnostics, options.qrOnly);
     scanVideoFrames(video, camera.stream, decoder, onDecoded, options);
-    return camera.deviceId;
+    return camera;
   } catch (error) {
     camera.stop();
     if (!options.signal.aborted) options.diagnostics({ stage: 'decoder', error });
     throw error;
   }
+}
+
+// Match the centered object-fit: cover crop of the scanner video.
+export function scannerCrop(width, height, visibleWidth, visibleHeight) {
+  if (!width || !height || !visibleWidth || !visibleHeight) return null;
+  const scale = Math.max(visibleWidth / width, visibleHeight / height);
+  const cropWidth = Math.min(width, visibleWidth / scale);
+  const cropHeight = Math.min(height, visibleHeight / scale);
+  return { x: (width - cropWidth) / 2, y: (height - cropHeight) / 2, width: cropWidth, height: cropHeight };
 }
 
 function scanVideoFrames(video, stream, decoder, onDecoded, { signal, diagnostics }) {
@@ -71,14 +80,17 @@ function scanVideoFrames(video, stream, decoder, onDecoded, { signal, diagnostic
     busy = true;
     try {
       if (video.readyState >= 2 && video.videoWidth && video.videoHeight) {
-        const scale = Math.min(1, 1280 / Math.max(video.videoWidth, video.videoHeight));
-        const width = Math.max(1, Math.round(video.videoWidth * scale));
-        const height = Math.max(1, Math.round(video.videoHeight * scale));
+        const bounds = video.getBoundingClientRect();
+        const crop = scannerCrop(video.videoWidth, video.videoHeight, bounds.width, bounds.height);
+        if (!crop) return;
+        const scale = Math.min(1, 1280 / Math.max(crop.width, crop.height));
+        const width = Math.max(1, Math.round(crop.width * scale));
+        const height = Math.max(1, Math.round(crop.height * scale));
         if (canvas.width !== width || canvas.height !== height) {
           canvas.width = width;
           canvas.height = height;
         }
-        ctx.drawImage(video, 0, 0, width, height);
+        ctx.drawImage(video, crop.x, crop.y, crop.width, crop.height, 0, 0, width, height);
         const result = await decoder.decodeAsync(canvas).catch(() => null); // An empty frame is normal.
         if (result && active()) onDecoded(result.text, { result });
       }

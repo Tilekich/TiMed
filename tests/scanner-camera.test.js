@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { openScannerCamera } from '../js/camera.js';
+import { scannerCrop } from '../js/barcode.js';
 
 function lens(deviceId, label, facingMode, focusMode = []) {
   const track = Object.assign(new EventTarget(), {
@@ -156,4 +157,94 @@ test('permission denial does not retry; a stale native result is stopped before 
   const current = await next;
   assert.equal(video.srcObject, front.stream);
   current.stop();
+});
+
+test('a labeled 1× lens wins over a generic rear camera, with fallback if it cannot open', async () => {
+  for (const allowMain of [true, false]) {
+    const generic = lens('default', 'Back Camera', 'environment');
+    const main = lens('main', 'Back 1× Wide Camera', 'environment');
+    const attempts = [];
+    const active = await openScannerCamera(preview(), 'environment', { media: {
+      enumerateDevices: async () => [
+        device('default', 'Back Camera'), device('front', 'Front Wide Camera'),
+        device('ultra', 'Back 0.5× Camera'), device('main', 'Back 1× Wide Camera'),
+      ],
+      async getUserMedia({ video }) {
+        const id = video.deviceId?.exact || 'default';
+        attempts.push(id);
+        if (id === 'default') {
+          generic.track.readyState = 'live';
+          return generic.stream;
+        }
+        if (allowMain) return main.stream;
+        throw unavailable();
+      },
+    } });
+    assert.deepEqual(attempts, allowMain ? ['default', 'main'] : ['default', 'main', 'default']);
+    assert.equal(active.deviceId, allowMain ? 'main' : 'default');
+    active.stop();
+  }
+});
+
+test('rear zoom starts at supported 1× and repeated zoom keeps capture constraints and continuous focus', async () => {
+  const { track, stream } = lens('main', 'Back Main Camera', 'environment');
+  let zoom = 0.5;
+  const calls = [];
+  const log = [];
+  Object.assign(track, {
+    getSettings: () => ({ deviceId: 'main', facingMode: 'environment', zoom }),
+    getCapabilities: () => ({ zoom: { min: 0.5, max: 3, step: 0.25 }, focusMode: ['continuous'] }),
+    getConstraints: () => calls.at(-1) || { width: { ideal: 1280 }, facingMode: { exact: 'environment' } },
+    async applyConstraints(constraints) {
+      calls.push(constraints);
+      zoom = constraints.advanced.find((entry) => 'zoom' in entry)?.zoom ?? zoom;
+    },
+  });
+  const camera = await openScannerCamera(preview(), 'environment', {
+    media: { getUserMedia: async () => stream }, diagnostics: (entry) => log.push(entry),
+  });
+  await camera.ready;
+  assert.deepEqual(camera.getZoom(), { current: 1, levels: [1, 2, 3], min: 0.5, max: 3 });
+  assert.equal(await camera.setZoom(2), true);
+  assert.equal(await camera.setZoom(3), true);
+  assert.equal(await camera.setZoom(2), true);
+  assert.deepEqual(calls.at(-1), {
+    width: { ideal: 1280 }, facingMode: { exact: 'environment' },
+    advanced: [{ focusMode: 'continuous' }, { zoom: 2 }],
+  });
+  assert.ok(log.some((entry) => entry.stage === 'zoom' && entry.detail.includes('0.5–3×')));
+  camera.stop();
+  assert.equal(await camera.setZoom(1), false);
+  assert.equal(calls.length, 5);
+});
+
+test('unsupported presets and zoom refused or ignored by the browser leave the stream active', async () => {
+  const { track, stream } = lens('main', 'Back Main Camera', 'environment');
+  const video = preview();
+  let calls = 0;
+  let fail = true;
+  track.getSettings = () => ({ deviceId: 'main', facingMode: 'environment', zoom: 1 });
+  const camera = await openScannerCamera(video, 'environment', { media: { getUserMedia: async () => stream } });
+  assert.deepEqual(camera.getZoom().levels, []);
+  assert.equal(await camera.setZoom(2), false);
+  track.getCapabilities = () => ({ zoom: { min: 1, max: 2.8, step: 0.2 } });
+  track.applyConstraints = async () => {
+    calls++;
+    if (fail) throw new DOMException('Zoom denied', 'NotAllowedError');
+  };
+  assert.deepEqual(camera.getZoom().levels, [1, 2]);
+  assert.equal(await camera.setZoom(3), false);
+  assert.equal(await camera.setZoom(2), false);
+  fail = false;
+  assert.equal(await camera.setZoom(2), false);
+  assert.equal(calls, 2);
+  assert.equal(video.srcObject, stream);
+  camera.stop();
+});
+
+test('scanner crop matches the centered visible video in portrait and landscape', () => {
+  assert.deepEqual(scannerCrop(1280, 720, 300, 225), { x: 160, y: 0, width: 960, height: 720 });
+  assert.deepEqual(scannerCrop(720, 1280, 300, 200), { x: 0, y: 400, width: 720, height: 480 });
+  assert.deepEqual(scannerCrop(640, 480, 320, 240), { x: 0, y: 0, width: 640, height: 480 });
+  assert.equal(scannerCrop(640, 480, 0, 0), null);
 });

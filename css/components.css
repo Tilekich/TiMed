@@ -1658,6 +1658,7 @@
   width: 100% !important;
   height: 100% !important;
   object-fit: cover;
+  object-position: center;
   display: block;
 }
 .scan__reader img, .scan__reader canvas { display: none !important; }
@@ -1725,6 +1726,9 @@
 }
 .scanner__status.is-error { color: #FFB4A6; }
 .scanner__status.is-ok { color: var(--care-bright); }
+.scanner__zoom { display: flex; gap: 8px; }
+.scanner__zoom .btn { width: auto; min-width: 54px; min-height: 44px; margin: 0; }
+.scanner__zoom [aria-pressed="true"] { border-color: var(--care-bright); color: var(--care-bright); }
 .scanner__diagnostics {
   width: 100%;
   max-width: 320px;

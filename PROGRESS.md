@@ -5,6 +5,13 @@ Build a frontend-only Vanilla JS/Vite MVP from `TiMed_original.html`, preserving
 
 ## Current stage
 
+13 — Scanner optics and zoom. Local rollback branch `backup/pre-scanner-zoom` points to the current production commit `152fc20`. The scanner prefers a labeled 1×/main rear lens and retries the default camera if the preferred device fails. It reads the track zoom range and actual value, applies supported 1×/2×/3× presets without dropping capture or continuous-focus constraints, and decodes the same centered crop that the video displays. The catalog, OCR, fiscal API and local storage are unchanged.
+
+- Verified locally: 44/44 tests, production build, and 36 Edge viewport checks with no uncaught JS errors. Synthetic live video verified the zoom controls and focus constraints, EAN-13 outside/inside the visible frame, receipt QR and scanning without zoom. File scanning still recognized all seven tested EAN-13 images.
+- Pending: confirm rear-lens choice, hardware zoom and autofocus on physical iPhone/Android; await approval before publishing.
+
+### Stage 12
+
 12 — Demo catalog update: six EAN-13 entries appended to `data/medications.json`. The previous five entries are unchanged. Trombopol is 75 mg; the full Ecotex code is `4620006500098`. The Tatkhimpharmpreparaty Mukaltin label includes its manufacturer so the existing OCR hint for the original Mukaltin is preserved.
 
 - Local checks: six new entries passed the existing catalog validator, EAN-13 check digits and barcode lookup. Tests 40/40 and production build passed.

@@ -49,6 +49,7 @@ let lastFocusedElement = null;
 let toastTimer = null;
 let scannerJob = null;
 let lastScannerDevice = null;
+let scannerCamera = null;
 let scanHandled = false;
 let scannerForReceipt = false;
 let editingMedId = null;
@@ -1858,6 +1859,29 @@ function scanDiagnostic({ stage, method, label, detail, error }) {
   if (lines.at(-1) !== line) log.textContent = [...lines.slice(-23), line].join('\n') + '\n';
 }
 
+function renderScannerZoom(camera, busy = false) {
+  const zoom = $('#scanner-zoom');
+  const { levels, current } = camera?.getZoom() ?? { levels: [] };
+  zoom.hidden = !levels.length;
+  for (const button of $$('[data-zoom]', zoom)) {
+    const level = Number(button.dataset.zoom);
+    button.hidden = !levels.includes(level);
+    button.disabled = busy;
+    button.setAttribute('aria-pressed', String(Math.abs(current - level) < 0.01));
+  }
+}
+
+async function changeScannerZoom(level) {
+  const camera = scannerCamera;
+  if (!camera) return;
+  renderScannerZoom(camera, true);
+  const applied = await camera.setZoom(level);
+  if (scannerCamera !== camera) return;
+  renderScannerZoom(camera);
+  if (applied) setScanStatus(`Зум камеры: ${level}×. Наведите камеру на код.`);
+  else setScanStatus('Камера не подтвердила изменение зума. Сканирование продолжается.', 'error');
+}
+
 async function startScanner(facing = 'environment', tryAnother = false) {
   const scanner = $('#scanner');
   const frame = $('#scanner-frame');
@@ -1868,6 +1892,8 @@ async function startScanner(facing = 'environment', tryAnother = false) {
   scannerJob = job;
   scanHandled = false;
   lastScannerDevice = null;
+  scannerCamera = null;
+  renderScannerZoom(null);
 
   scanner.hidden = false;
   scanner.setAttribute('aria-hidden', 'false');
@@ -1885,11 +1911,13 @@ async function startScanner(facing = 'environment', tryAnother = false) {
   setScanStatus('Запрос доступа к камере…');
 
   try {
-    const id = await startBarcode(video, onScanSuccess, facing, {
+    const camera = await startBarcode(video, onScanSuccess, facing, {
       signal: job.signal, previousDeviceId, qrOnly: scannerForReceipt,
       diagnostics: (entry) => { if (scannerJob === job) scanDiagnostic(entry); },
       onEnded() {
         if (scannerJob !== job) return;
+        scannerCamera = null;
+        renderScannerZoom(null);
         frame.classList.remove('is-live');
         scanDiagnostic({ stage: 'preview', detail: 'track ended' });
         setScanStatus('Камера отключилась. Повторите попытку или загрузите фото', 'error');
@@ -1897,9 +1925,13 @@ async function startScanner(facing = 'environment', tryAnother = false) {
       },
     });
     if (scannerJob !== job || job.signal.aborted) return;
-    lastScannerDevice = { facing, id };
+    scannerCamera = camera;
+    lastScannerDevice = { facing, id: camera.deviceId };
     frame.classList.add('is-live');
     setScanStatus('Наведите камеру на код. Если он размыт, отодвиньте упаковку.');
+    renderScannerZoom(camera, true);
+    await camera.ready;
+    if (scannerCamera === camera) renderScannerZoom(camera);
   } catch (error) {
     if (scannerJob !== job || job.signal.aborted) return;
     scanDiagnostic({ stage: 'scanner', error });
@@ -1912,6 +1944,8 @@ function stopScanner() {
   scannerForReceipt = false;
   scannerJob?.abort();
   scannerJob = null;
+  scannerCamera = null;
+  renderScannerZoom(null);
   const scanner = $('#scanner');
   const frame = $('#scanner-frame');
   if (frame) frame.classList.remove('is-live');
@@ -2091,6 +2125,9 @@ function handleAction(action, element) {
       break;
     case 'scan-retry':
       startScanner($('#scanner-camera').value, true);
+      break;
+    case 'scan-zoom':
+      changeScannerZoom(Number(data.zoom));
       break;
     case 'scan-cancel':
       if (scannerForReceipt) $('#receipt-progress').textContent = 'Сканирование отменено. Выберите фото или вставьте ссылку.';
