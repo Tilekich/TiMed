@@ -8,7 +8,7 @@ Build a frontend-only Vanilla JS/Vite MVP from `TiMed_original.html`, preserving
 13 — Scanner optics and zoom. Local rollback branch `backup/pre-scanner-zoom` points to the current production commit `152fc20`. The scanner prefers a labeled 1×/main rear lens and retries the default camera if the preferred device fails. It reads the track zoom range and actual value, applies supported 1×/2×/3× presets without dropping capture or continuous-focus constraints, and decodes the same centered crop that the video displays. The catalog, OCR, fiscal API and local storage are unchanged.
 
 - Verified locally: 44/44 tests, production build, and 36 Edge viewport checks with no uncaught JS errors. Synthetic live video verified the zoom controls and focus constraints, EAN-13 outside/inside the visible frame, receipt QR and scanning without zoom. File scanning still recognized all seven tested EAN-13 images.
-- Pending: confirm rear-lens choice, hardware zoom and autofocus on physical iPhone/Android; await approval before publishing.
+- Public [Vercel Preview](https://timed-git-development-tilekich-s-projects.vercel.app/) serves `development` at `0a1dfee` over HTTPS without sign-in. Synthetic live video verified EAN-13, receipt QR, zoom and no-zoom fallback on this Preview. Production and remote `main` remain at `152fc20`. Pending: user confirmation of rear lens, hardware zoom and autofocus on physical iPhone and Android before production release.
 
 ### Stage 12
 
