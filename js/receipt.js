@@ -87,8 +87,58 @@ export function parseReceipt(text, catalog = entries, { ocrLines, limit = Infini
   return rows;
 }
 
+const countUnits = [
+  { label: /таб(?:л|лет(?:ка|ки|ок))?\.?(?!\p{L})/iu, form: 'таблетки', unit: 'таб.' },
+  { label: /капс(?:ул(?:а|ы)?)?\.?(?!\p{L})/iu, form: 'капсулы', unit: 'капс.' },
+  { label: /саше(?!\p{L})/iu, form: 'саше', unit: 'саше' },
+  { label: /шт\.?(?!\p{L})/iu, form: null, unit: 'шт.' },
+];
+const STRENGTH = /(?<![\p{L}\p{N}])(\d+(?:[.,]\d+)?)\s*(мкг|мг|г|мл|ме)(?![\p{L}\p{N}])/giu;
+const OTHER_FORM = /(?<!\p{L})(сироп|порошок|суспензия|спрей|раствор|мазь|гель|капли|крем|ампулы)(?!\p{L})/iu;
+const purchaseDay = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Bishkek', dateStyle: 'short' });
+
+function receiptStrength(name) {
+  const strengths = [...name.matchAll(STRENGTH)];
+  return strengths.length === 1 ? `${strengths[0][1].replace(',', '.')} ${strengths[0][2].toLowerCase()}` : null;
+}
+
+export function fiscalReceiptRows(ticket, catalog = entries) {
+  return ticket.items.map(({ name, quantity, unitPriceMinor, totalMinor }) => {
+    const dosage = receiptStrength(name);
+    const pack = name.match(/№\s*(\d{1,6})(?!\d)(?=\s|\p{L}|$)/u);
+    const following = pack ? name.slice(pack.index + pack[0].length).trimStart() : '';
+    const packUnit = countUnits.find(({ label }) => following.search(label) === 0);
+    const form = packUnit?.form ?? name.match(OTHER_FORM)?.[0].toLowerCase() ?? null;
+    const packSize = packUnit && Number(pack[1]) > 0 ? Number(pack[1]) : null;
+    const count = Number.isSafeInteger(quantity) ? quantity : null;
+    const shortName = name.split(/\s+(?=\d|№)/u, 1)[0];
+    const candidate = findName(shortName, catalog);
+    const match = findName(name, catalog) || (candidate && dosage && packSize &&
+      receiptStrength(candidate.dosage || '') === dosage && candidate.form === form &&
+      candidate.packSize?.startsWith(`${packSize} `) ? candidate : null);
+    return {
+      raw: name, name, count, fiscalQuantity: quantity, dosage, form, packSize, unit: packUnit?.unit,
+      qty: count && packSize && Number.isSafeInteger(count * packSize) ? count * packSize : null,
+      unitPriceMinor, totalMinor, catalogName: match?.name, suggestion: !match ? candidate?.name : null,
+      uncertain: !match || !packSize || count === null, selected: false,
+    };
+  });
+}
+
+export function fiscalPurchase(ticket) {
+  return { at: ticket.purchasedAt, date: purchaseDay.format(new Date(ticket.purchasedAt)) };
+}
+
+export function hasFiscalReceipt(user, fingerprint) {
+  return Boolean(fingerprint && Array.isArray(user.settings?.fiscalReceipts) &&
+    user.settings.fiscalReceipts.includes(fingerprint));
+}
+
 // Validate every selected row before applying any of them. Different batches must remain distinct.
-export function applyReceiptRows(user, rows) {
+export function applyReceiptRows(user, rows, { ticket, allowDuplicate = false } = {}) {
+  const duplicate = hasFiscalReceipt(user, ticket?.fingerprint);
+  if (duplicate && !allowDuplicate) throw new Error('Этот чек уже импортирован. Подтвердите повторное добавление.');
+  const purchase = ticket && fiscalPurchase(ticket);
   const chosen = rows.filter((row) => row.selected === true);
   if (!chosen.length) throw new Error('Выберите хотя бы одну позицию');
   for (const [index, row] of chosen.entries()) {
@@ -107,13 +157,17 @@ export function applyReceiptRows(user, rows) {
     const target = user.meds.find((med) => med.id === row.target);
     if (target) {
       target.qty += qty;
-      logPurchase(user, target, qty, 'refill');
+      logPurchase(user, target, qty, 'refill', purchase);
     } else {
       const med = { id: uid(), name: row.name.trim(), qty, unit: row.unit,
         exp: monthEnd(row.expMonth), placeId: row.placeId, addedAt: new Date().toISOString() };
       user.meds.push(med);
-      logPurchase(user, med, qty, 'purchase');
+      logPurchase(user, med, qty, 'purchase', purchase);
     }
+  }
+  if (ticket && !duplicate) {
+    const prior = user.settings?.fiscalReceipts;
+    user.settings = { ...user.settings, fiscalReceipts: [...(Array.isArray(prior) ? prior : []), ticket.fingerprint] };
   }
   return chosen.length;
 }

@@ -4,6 +4,14 @@
 Build a frontend-only Vanilla JS/Vite MVP from `TiMed_original.html`, preserving the design and existing local data. No backend, invented medical data, or unverified claims of device testing. The complete assignment is in `docs/IMPLEMENTATION.md`.
 
 ## Current stage
+
+11 — P0 fiscal QR receipt import in local `feature/fiscal-qr-receipts` from `main` at `3f5fb13`. The real receipt gives public JSON with two goods (2 and 1 packs, 47 KGS) after removing the extra `?`; browser CORS requires the narrowly scoped `/api/fiscal-receipt` function. Camera, photo and link share the existing review; OCR remains the fallback, and duplicate warnings use a local receipt fingerprint.
+
+- Verified: 40/40 automated tests, production build (77 modules), and 36 Edge viewport checks. Local production preview imported the real receipt by link, QR photo and synthetic camera; verified cancellation and track release, Tesseract fallback with a synthetic receipt, ordinary EAN-13, confirmation, duplicate warning, storage quota rollback and legacy backup.
+- Extended OCR diagnostics deferred. P0 is approved for release; the last production tree before the release is `3f5fb13`. Keep that tree on `backup/pre-fiscal-qr-receipts`, publish the feature for Vercel Preview, then release through `development` and `main` with the original production domain. Verify the real receipt through the deployed function before closing this stage. Physical phone acceptance remains pending.
+
+### Previous stage
+
 10 — iOS scanner fix is live at [timed-omega.vercel.app](https://timed-omega.vercel.app/), release merge `b2c07bb`. `fix/ios-scanner` is published at `769853f`; `backup/pre-ios-scanner` preserves the pre-release `main` at `582e994`. The new scanner's camera and autofocus have **not** yet been tested on a physical iPhone 13 Pro Max.
 
 ## Stage 10 production release
