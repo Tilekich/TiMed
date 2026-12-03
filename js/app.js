@@ -49,6 +49,8 @@ let lastFocusedElement = null;
 let toastTimer = null;
 let scannerJob = null;
 let lastScannerDevice = null;
+let scannerCamera = null;
+let scannerZoomRequest = null;
 let scanHandled = false;
 let scannerForReceipt = false;
 let editingMedId = null;
@@ -1858,6 +1860,51 @@ function scanDiagnostic({ stage, method, label, detail, error }) {
   if (lines.at(-1) !== line) log.textContent = [...lines.slice(-23), line].join('\n') + '\n';
 }
 
+function renderScannerZoom(camera, { disabled = false, keepThumb = false } = {}) {
+  const range = camera?.getZoom();
+  $('#scanner-zoom').hidden = !range;
+  if (!range) return;
+  const input = $('#scanner-zoom-range');
+  if (!keepThumb) {
+    input.min = range.min;
+    input.max = range.max;
+    input.step = range.step ?? 'any';
+    input.value = range.current ?? range.min;
+  }
+  input.disabled = disabled;
+  $('#scanner-zoom-value').textContent = range.current === null ? '—' : `${Number(range.current.toFixed(3))}×`;
+}
+
+const SCANNER_AIM_HINT = 'Наведите камеру на код. Если он размыт, отодвиньте упаковку.';
+const SCANNER_ZOOM_ERROR = 'Камера не подтвердила изменение зума. Сканирование продолжается.';
+
+async function changeScannerZoom(level) {
+  const camera = scannerCamera;
+  if (!camera || !Number.isFinite(level)) return;
+  if (scannerZoomRequest?.camera === camera) {
+    scannerZoomRequest.level = level;
+    return;
+  }
+  const request = { camera, level };
+  scannerZoomRequest = request;
+  // Keep only the latest position while the camera is busy or cooling down.
+  const ZOOM_INTERVAL_MS = 120;
+  while (scannerCamera === camera && request.level !== null) {
+    const requested = request.level;
+    request.level = null;
+    const applied = await camera.setZoom(requested);
+    if (scannerCamera !== camera) break;
+    renderScannerZoom(camera, { keepThumb: request.level !== null });
+    if (!applied && request.level === null) {
+      setScanStatus(SCANNER_ZOOM_ERROR, 'error');
+    } else if (applied && $('#scanner-status').textContent === SCANNER_ZOOM_ERROR) {
+      setScanStatus(SCANNER_AIM_HINT);
+    }
+    await new Promise((resolve) => setTimeout(resolve, ZOOM_INTERVAL_MS));
+  }
+  if (scannerZoomRequest === request) scannerZoomRequest = null;
+}
+
 async function startScanner(facing = 'environment', tryAnother = false) {
   const scanner = $('#scanner');
   const frame = $('#scanner-frame');
@@ -1868,6 +1915,8 @@ async function startScanner(facing = 'environment', tryAnother = false) {
   scannerJob = job;
   scanHandled = false;
   lastScannerDevice = null;
+  scannerCamera = null;
+  renderScannerZoom(null);
 
   scanner.hidden = false;
   scanner.setAttribute('aria-hidden', 'false');
@@ -1885,11 +1934,13 @@ async function startScanner(facing = 'environment', tryAnother = false) {
   setScanStatus('Запрос доступа к камере…');
 
   try {
-    const id = await startBarcode(video, onScanSuccess, facing, {
+    const camera = await startBarcode(video, onScanSuccess, facing, {
       signal: job.signal, previousDeviceId, qrOnly: scannerForReceipt,
       diagnostics: (entry) => { if (scannerJob === job) scanDiagnostic(entry); },
       onEnded() {
         if (scannerJob !== job) return;
+        scannerCamera = null;
+        renderScannerZoom(null);
         frame.classList.remove('is-live');
         scanDiagnostic({ stage: 'preview', detail: 'track ended' });
         setScanStatus('Камера отключилась. Повторите попытку или загрузите фото', 'error');
@@ -1897,9 +1948,13 @@ async function startScanner(facing = 'environment', tryAnother = false) {
       },
     });
     if (scannerJob !== job || job.signal.aborted) return;
-    lastScannerDevice = { facing, id };
+    scannerCamera = camera;
+    lastScannerDevice = { facing, id: camera.deviceId };
     frame.classList.add('is-live');
-    setScanStatus('Наведите камеру на код. Если он размыт, отодвиньте упаковку.');
+    setScanStatus(SCANNER_AIM_HINT);
+    renderScannerZoom(camera, { disabled: true });
+    await camera.ready;
+    if (scannerCamera === camera) renderScannerZoom(camera);
   } catch (error) {
     if (scannerJob !== job || job.signal.aborted) return;
     scanDiagnostic({ stage: 'scanner', error });
@@ -1912,6 +1967,8 @@ function stopScanner() {
   scannerForReceipt = false;
   scannerJob?.abort();
   scannerJob = null;
+  scannerCamera = null;
+  renderScannerZoom(null);
   const scanner = $('#scanner');
   const frame = $('#scanner-frame');
   if (frame) frame.classList.remove('is-live');
@@ -2306,7 +2363,9 @@ document.addEventListener('submit', (event) => {
 });
 
 document.addEventListener('input', (event) => {
-  if (event.target.id === 'kit-search') {
+  if (event.target.id === 'scanner-zoom-range') {
+    void changeScannerZoom(event.target.valueAsNumber);
+  } else if (event.target.id === 'kit-search') {
     kitQuery = event.target.value;
     const user = me();
     const list = $('#kit-list');

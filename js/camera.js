@@ -21,11 +21,14 @@ function labelFacing(label) {
 }
 
 function lensPriority(label) {
-  if (/dual|triple|двойн|тройн/i.test(label)) return 1;
-  return /ultra|telephoto|macro|сверхшир|телефото|макро/i.test(label) ? 2 : 0;
+  if (/ultra|telephoto|macro|сверхшир|телефото|макро|\b0[.,]\d+\s*[x×]/i.test(label)) return 3;
+  if (/dual|triple|virtual|logical|fusion|multi[- ]?camera|двойн|тройн|виртуал/i.test(label)) return 2;
+  if (/\b(?:main|primary|wide)\b|\b1(?:[.,]0)?\s*[x×]|основн|широкоугол/i.test(label)) return 0;
+  return 1;
 }
 
 async function scannerDevices(media, facing, diagnostics) {
+  if (!media.enumerateDevices) return [];
   try {
     const devices = await media.enumerateDevices();
     const unique = new Map();
@@ -116,6 +119,77 @@ async function scannerFocus(track, diagnostics, signal) {
   }
 }
 
+function scannerZoom(track) {
+  let zoom;
+  let current;
+  try {
+    current = track.getSettings?.()?.zoom;
+    zoom = track.getCapabilities?.()?.zoom;
+  } catch {
+    return null;
+  }
+  if (!zoom || !Number.isFinite(zoom.min) || !Number.isFinite(zoom.max)) {
+    return null;
+  }
+  const { min, step } = zoom;
+  const max = Math.min(zoom.max, 5);
+  if (min >= max) return null;
+  return { current: Number.isFinite(current) ? current : null, min, max,
+    step: Number.isFinite(step) && step > 0 ? step : null };
+}
+
+function supportsZoom(range, level) {
+  if (!range || !Number.isFinite(level) || level < range.min || level > range.max) return false;
+  if (range.step === null) return true;
+  const steps = (level - range.min) / range.step;
+  return Math.abs(steps - Math.round(steps)) < 0.001;
+}
+
+function zoomMatches(current, level, step) {
+  return current != null && Math.abs(current - level) < Math.max(0.000001, Math.min(0.001, (step ?? 0.01) / 4));
+}
+
+function scannerControls(track, diagnostics, signal, facing) {
+  const getZoom = () => scannerZoom(track);
+  let pending = scannerFocus(track, diagnostics, signal);
+  function setZoom(level) {
+    pending = pending.then(async () => {
+      if (signal.aborted || track.readyState === 'ended') return false;
+      const range = getZoom();
+      if (!supportsZoom(range, level)) return false;
+      if (zoomMatches(range.current, level, range.step)) return true;
+      try {
+        // Applying constraints replaces the previous set. Keep the capture and focus
+        // constraints and replace only zoom; old advanced zoom entries would compete.
+        const { zoom, advanced = [], ...constraints } = track.getConstraints?.() || {};
+        const other = advanced.map(({ zoom, ...entry }) => entry).filter((entry) => Object.keys(entry).length);
+        await track.applyConstraints({ ...constraints, advanced: [...other, { zoom: level }] });
+        if (signal.aborted) return false;
+        const current = getZoom()?.current;
+        const applied = zoomMatches(current, level, range.step);
+        diagnostics({ stage: 'zoom', detail: applied ? `${current}×` : `${level}× requested, ${current ?? 'unknown'}× reported` });
+        return applied;
+      } catch (error) {
+        if (!signal.aborted) diagnostics({ stage: 'zoom', error });
+        return false;
+      }
+    });
+    return pending;
+  }
+
+  const range = getZoom();
+  diagnostics({ stage: 'zoom', detail: range ? `${range.current ?? 'unknown'}× · ${range.min}–${range.max}×` : 'no zoom range' });
+  let ready = pending;
+  if (facing === 'environment' && supportsZoom(range, 1) && !zoomMatches(range.current, 1, range.step)) {
+    ready = setZoom(1);
+  } else if (range && range.current > range.max) {
+    const { min, max, step } = range;
+    const capped = supportsZoom(range, max) ? max : min + Math.floor((max - min) / step) * step;
+    ready = setZoom(capped);
+  }
+  return { getZoom, setZoom, ready };
+}
+
 export async function openScannerCamera(video, facing, {
   signal, previousDeviceId, diagnostics = () => {}, onEnded = () => {},
   media = globalThis.navigator?.mediaDevices,
@@ -154,6 +228,7 @@ export async function openScannerCamera(video, facing, {
     };
     if (previousDeviceId) addDevices(await scannerDevices(media, facing, diagnostics), previousDeviceId);
     attempts.push({ name: 'facingMode exact', constraints: { facingMode: { exact: facing } } });
+    let preferredRearTried = false;
     let fallbacksAdded = false;
     let lastError;
     while (attempts.length || !fallbacksAdded) {
@@ -177,13 +252,25 @@ export async function openScannerCamera(video, facing, {
           throw new DOMException('Unexpected camera direction', 'OverconstrainedError');
         }
         diagnostics({ stage, method: name, label });
-        // Prefer a named main lens over a virtual group, ultra-wide or telephoto.
-        if (facing === 'environment' && name === 'facingMode exact' && lensPriority(label)) {
+        // Look up labels after permissions are granted. Don't revisit the preferred
+        // lens on retry, and keep the default camera as a known working fallback.
+        if (facing === 'environment' && name === 'facingMode exact' && !previousDeviceId && !preferredRearTried) {
+          preferredRearTried = true;
           const alternatives = await scannerDevices(media, facing, diagnostics);
-          const main = alternatives.filter((item) => labelFacing(item.label) === facing && !lensPriority(item.label));
+          const currentId = settings.deviceId || device?.deviceId;
+          const currentLabel = alternatives.find((item) => item.deviceId === currentId)?.label || label;
+          const priority = lensPriority(currentLabel);
+          const main = alternatives.filter(({ label }) => {
+            const candidate = lensPriority(label);
+            return candidate < priority && (candidate === 0 || (candidate === 1 && labelFacing(label) === facing));
+          });
           const before = attempts.length;
-          addDevices(main, settings.deviceId);
-          if (attempts.length > before) { releaseStream(); continue; }
+          addDevices(main, currentId);
+          if (attempts.length > before) {
+            attempts.push({ name, constraints });
+            releaseStream();
+            continue;
+          }
         }
         checkScannerCanceled(captureSignal);
         stage = 'preview';
@@ -194,13 +281,14 @@ export async function openScannerCamera(video, facing, {
         if (track.readyState === 'ended') throw new DOMException('Camera track ended', 'NotReadableError');
         track.addEventListener('ended', ended, { once: true });
         diagnostics({ stage, method: name, detail: `${video.videoWidth}×${video.videoHeight}` });
-        void scannerFocus(track, diagnostics, captureSignal);
-        return { stream, stop, deviceId: settings.deviceId || device?.deviceId };
+        const controls = scannerControls(track, diagnostics, captureSignal, facing);
+        return { stream, stop, deviceId: settings.deviceId || device?.deviceId, ...controls };
       } catch (error) {
         releaseStream();
         checkScannerCanceled(captureSignal);
         diagnostics({ stage, method: name, error });
-        if (stage === 'getUserMedia' && ['NotAllowedError', 'SecurityError'].includes(error.name)) throw error;
+        if (stage === 'getUserMedia' &&
+            (error.name === 'SecurityError' || (error.name === 'NotAllowedError' && name !== 'deviceId'))) throw error;
         lastError = error;
       }
     }

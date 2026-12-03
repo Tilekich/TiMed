@@ -5,10 +5,36 @@ Build a frontend-only Vanilla JS/Vite MVP from `TiMed_original.html`, preserving
 
 ## Current stage
 
+15 — Scanner zoom limit. The user confirmed the previous slider on a physical Android device. The shared scanner now caps zoom at `min(5, hardwareMax)`, retaining the camera minimum and step. Local checks: 46/46 tests and production build; Edge with synthetic video verified the 5× cap on an 8.5× camera, a lower 3.5× hardware limit, fractional zoom, autofocus constraints, EAN-13 and fiscal QR. This change is for the development Preview only; production remains `152fc20`.
+
+### Stage 14
+
+14 — Scanner zoom slider. The shared scanner uses one range input below the frame, with the reported camera bounds and step (`any` when no step is reported). The readout reflects the track settings; rapid input keeps the latest value and spaces hardware calls by at least 120 ms after the previous call. No zoom control appears when the camera exposes no usable range.
+
+- Verified: 45/45 tests and production build. The [public development Preview](https://timed-git-development-tilekich-s-projects.vercel.app/) serves `232b1d0`; Edge synthetic video verified fractional zoom, rapid input without overlapping calls, autofocus constraints, matching crop, EAN-13, fiscal QR and an unsupported-zoom camera on the deployed Preview. Production `main` remains `152fc20`. Physical mobile verification is pending.
+
+### Stage 13
+
+13 — Scanner optics and zoom. Local rollback branch `backup/pre-scanner-zoom` points to the current production commit `152fc20`. The scanner prefers a labeled 1×/main rear lens and retries the default camera if the preferred device fails. It reads the track zoom range and actual value, applies supported 1×/2×/3× presets without dropping capture or continuous-focus constraints, and decodes the same centered crop that the video displays. The catalog, OCR, fiscal API and local storage are unchanged.
+
+- Verified locally: 44/44 tests, production build, and 36 Edge viewport checks with no uncaught JS errors. Synthetic live video verified the zoom controls and focus constraints, EAN-13 outside/inside the visible frame, receipt QR and scanning without zoom. File scanning still recognized all seven tested EAN-13 images.
+- Public [Vercel Preview](https://timed-git-development-tilekich-s-projects.vercel.app/) serves `development` at `0a1dfee` over HTTPS without sign-in. Synthetic live video verified EAN-13, receipt QR, zoom and no-zoom fallback on this Preview. Production and remote `main` remain at `152fc20`. Pending: user confirmation of rear lens, hardware zoom and autofocus on physical iPhone and Android before production release.
+
+### Stage 12
+
+12 — Demo catalog update: six EAN-13 entries appended to `data/medications.json`. The previous five entries are unchanged. Trombopol is 75 mg; the full Ecotex code is `4620006500098`. The Tatkhimpharmpreparaty Mukaltin label includes its manufacturer so the existing OCR hint for the original Mukaltin is preserved.
+
+- Local checks: six new entries passed the existing catalog validator, EAN-13 check digits and barcode lookup. Tests 40/40 and production build passed.
+- [Production Vercel deployment](https://vercel.com/tilekich-s-projects/timed/5Ftn1KuCzPQPFwVcoJVLJKnAxBuB) serves catalog-only commit `152fc20` on `timed-omega.vercel.app`. The public catalog matches the source (11 entries). Edge decoded six synthetic EAN-13 images and the existing Biovit barcode through the file scanner on production; all expiry fields stayed blank, with no uncaught JS errors. Physical camera testing remains pending.
+
+### Stage 11
+
 11 — P0 fiscal QR receipt import in local `feature/fiscal-qr-receipts` from `main` at `3f5fb13`. The real receipt gives public JSON with two goods (2 and 1 packs, 47 KGS) after removing the extra `?`; browser CORS requires the narrowly scoped `/api/fiscal-receipt` function. Camera, photo and link share the existing review; OCR remains the fallback, and duplicate warnings use a local receipt fingerprint.
 
 - Verified: 40/40 automated tests, production build (77 modules), and 36 Edge viewport checks. Local production preview imported the real receipt by link, QR photo and synthetic camera; verified cancellation and track release, Tesseract fallback with a synthetic receipt, ordinary EAN-13, confirmation, duplicate warning, storage quota rollback and legacy backup.
-- Extended OCR diagnostics deferred. P0 is approved for release; the last production tree before the release is `3f5fb13`. Keep that tree on `backup/pre-fiscal-qr-receipts`, publish the feature for Vercel Preview, then release through `development` and `main` with the original production domain. Verify the real receipt through the deployed function before closing this stage. Physical phone acceptance remains pending.
+- Released feature `6f38b63` through `development` (`5445a3c`) and production merge `b4e392f`. The published `backup/pre-fiscal-qr-receipts` branch points to the previous production tree at `3f5fb13`.
+- [Vercel production](https://vercel.com/tilekich-s-projects/timed/GNErUEDTbYtiP3DVeejMRAeLwVvK) serves the release on the unchanged `timed-omega.vercel.app` domain. The real receipt returned two lines, quantities 2 and 1 and 47 KGS from the production function; invalid destinations returned HTTP 400, GET returned 405. On production, Edge passed 36 viewport checks with no uncaught errors, and verified import by link, photo and synthetic camera, ordinary EAN-13, OCR fallback and local saving. No rollback needed.
+- The separate GitHub Pages workflow passed tests and build but still cannot find a configured Pages site; it does not affect Vercel. Extended OCR diagnostics and physical phone acceptance remain pending.
 
 ### Previous stage
 
