@@ -63,5 +63,71 @@
     "category": "БАД",
     "packSize": "150 г",
     "source": "Фото оригинальной упаковки"
+  },
+  {
+    "id": "dolphin-recipe-1-adults-2g-10",
+    "barcode": "4680002020068",
+    "name": "Долфин, рецепт №1, для взрослых",
+    "aliases": ["Dolphin"],
+    "dosage": "2 г на пакетик",
+    "form": "порошок в пакетиках",
+    "manufacturer": null,
+    "packSize": "10 пакетиков",
+    "source": "Данные с упаковки предоставлены пользователем; фасовка: https://dolphin.ru/manual"
+  },
+  {
+    "id": "trombopol-polpharma-75mg-30",
+    "barcode": "5903060606760",
+    "name": "Тромбопол",
+    "aliases": ["Trombopol"],
+    "dosage": "75 мг",
+    "form": "таблетки, покрытые кишечнорастворимой оболочкой",
+    "manufacturer": "Polpharma",
+    "packSize": "30 таблеток",
+    "source": "Данные с упаковки предоставлены пользователем; дозировка и фасовка: https://www.polpharma-santo.com/drugs/trombopol-75mg-30-tabletki/; сверка EAN: https://barcode-list.ru/barcode/RU/barcode-5903060606760/Поиск.htm"
+  },
+  {
+    "id": "bifidumbacterin-ecopolis-5doses-10",
+    "barcode": "4607007170239",
+    "name": "Бифидумбактерин",
+    "aliases": ["Бифидумбактерин сухой"],
+    "dosage": "5 доз на флакон",
+    "form": "лиофилизат",
+    "manufacturer": "Экополис",
+    "packSize": "10 флаконов",
+    "source": "Данные с упаковки предоставлены пользователем; сверка EAN и фасовки: https://aqtau.europharma.kz/bifidumbakterin-5-doz-no10-fl-sukhoy"
+  },
+  {
+    "id": "ciprofloxacin-borimed-500mg-10",
+    "barcode": "4810201016450",
+    "name": "Ципрофлоксацин",
+    "aliases": ["Ciprofloxacin"],
+    "dosage": "500 мг",
+    "form": "таблетки, покрытые плёночной оболочкой",
+    "manufacturer": "Боримед",
+    "packSize": "10 таблеток",
+    "source": "Данные с упаковки предоставлены пользователем; сверка EAN и фасовки: https://liki.uz/shop/tsiprofloksatsin-borisovskiy-zmp-tabletki-po-500-mg-10-1-blister-p35896"
+  },
+  {
+    "id": "mukaltin-tatkhimpharm-50mg-10",
+    "barcode": "4604060018775",
+    "name": "Мукалтин (Татхимфармпрепараты)",
+    "aliases": ["Mukaltin (Tatkhimpharmpreparaty)"],
+    "dosage": "50 мг",
+    "form": "таблетки",
+    "manufacturer": "Татхимфармпрепараты",
+    "packSize": "10 таблеток",
+    "source": "Данные с упаковки предоставлены пользователем; сверка производителя, дозировки и фасовки: https://uteka.ru/product/mukaltin-60737"
+  },
+  {
+    "id": "ascorbic-acid-glucose-ecotex-100mg-10",
+    "barcode": "4620006500098",
+    "name": "Аскорбиновая кислота с глюкозой ЭКО",
+    "aliases": ["Аскорбиновая кислота с глюкозой"],
+    "dosage": "Витамин С — 100 мг на таблетку массой 1 г",
+    "form": "таблетки",
+    "manufacturer": "Экотекс",
+    "packSize": "10 таблеток",
+    "source": "Данные с упаковки предоставлены пользователем; сверка EAN: https://mirfarma.kz/products/3303570-askorbinovaya-kislota-s-glyukozoj; состав и фасовка: https://asna.ru/cards/askorbinovaya_kislota_s_glyukozoy_eko_tab_100mg_1g_n10_blister_ekoteks.html"
   }
 ]
