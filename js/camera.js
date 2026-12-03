@@ -128,10 +128,12 @@ function scannerZoom(track) {
   } catch {
     return null;
   }
-  if (!zoom || !Number.isFinite(zoom.min) || !Number.isFinite(zoom.max) || zoom.min >= zoom.max) {
+  if (!zoom || !Number.isFinite(zoom.min) || !Number.isFinite(zoom.max)) {
     return null;
   }
-  const { min, max, step } = zoom;
+  const { min, step } = zoom;
+  const max = Math.min(zoom.max, 5);
+  if (min >= max) return null;
   return { current: Number.isFinite(current) ? current : null, min, max,
     step: Number.isFinite(step) && step > 0 ? step : null };
 }
@@ -177,8 +179,14 @@ function scannerControls(track, diagnostics, signal, facing) {
 
   const range = getZoom();
   diagnostics({ stage: 'zoom', detail: range ? `${range.current ?? 'unknown'}× · ${range.min}–${range.max}×` : 'no zoom range' });
-  const ready = facing === 'environment' && supportsZoom(range, 1) && !zoomMatches(range.current, 1, range.step)
-    ? setZoom(1) : pending;
+  let ready = pending;
+  if (facing === 'environment' && supportsZoom(range, 1) && !zoomMatches(range.current, 1, range.step)) {
+    ready = setZoom(1);
+  } else if (range && range.current > range.max) {
+    const { min, max, step } = range;
+    const capped = supportsZoom(range, max) ? max : min + Math.floor((max - min) / step) * step;
+    ready = setZoom(capped);
+  }
   return { getZoom, setZoom, ready };
 }
 

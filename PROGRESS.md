@@ -5,6 +5,10 @@ Build a frontend-only Vanilla JS/Vite MVP from `TiMed_original.html`, preserving
 
 ## Current stage
 
+15 — Scanner zoom limit. The user confirmed the previous slider on a physical Android device. The shared scanner now caps zoom at `min(5, hardwareMax)`, retaining the camera minimum and step. Local checks: 46/46 tests and production build; Edge with synthetic video verified the 5× cap on an 8.5× camera, a lower 3.5× hardware limit, fractional zoom, autofocus constraints, EAN-13 and fiscal QR. This change is for the development Preview only; production remains `152fc20`.
+
+### Stage 14
+
 14 — Scanner zoom slider. The shared scanner uses one range input below the frame, with the reported camera bounds and step (`any` when no step is reported). The readout reflects the track settings; rapid input keeps the latest value and spaces hardware calls by at least 120 ms after the previous call. No zoom control appears when the camera exposes no usable range.
 
 - Verified: 45/45 tests and production build. The [public development Preview](https://timed-git-development-tilekich-s-projects.vercel.app/) serves `232b1d0`; Edge synthetic video verified fractional zoom, rapid input without overlapping calls, autofocus constraints, matching crop, EAN-13, fiscal QR and an unsupported-zoom camera on the deployed Preview. Production `main` remains `152fc20`. Physical mobile verification is pending.

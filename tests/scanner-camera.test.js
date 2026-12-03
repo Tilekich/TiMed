@@ -257,6 +257,26 @@ test('a camera without a discrete zoom step accepts fractional values throughout
   camera.stop();
 });
 
+test('scanner zoom caps the hardware range at 5× and does not request an out-of-range step', async () => {
+  const { track, stream } = lens('front', 'Front Camera', 'user');
+  const applied = [];
+  let zoom = 7.3;
+  track.getSettings = () => ({ deviceId: 'front', facingMode: 'user', zoom });
+  track.getCapabilities = () => ({ zoom: { min: 0.7, max: 8, step: 0.3 } });
+  track.applyConstraints = async ({ advanced }) => {
+    zoom = advanced.at(-1).zoom;
+    applied.push(zoom);
+  };
+  const camera = await openScannerCamera(preview(), 'user', { media: { getUserMedia: async () => stream } });
+  await camera.ready;
+  assert.deepEqual(camera.getZoom(), { current: 4.9, min: 0.7, max: 5, step: 0.3 });
+  assert.equal(await camera.setZoom(5.2), false);
+  assert.equal(await camera.setZoom(5), false);
+  assert.equal(await camera.setZoom(3.4), true);
+  assert.deepEqual(applied, [4.9, 3.4]);
+  camera.stop();
+});
+
 test('scanner crop matches the centered visible video in portrait and landscape', () => {
   assert.deepEqual(scannerCrop(1280, 720, 300, 225), { x: 160, y: 0, width: 960, height: 720 });
   assert.deepEqual(scannerCrop(720, 1280, 300, 200), { x: 0, y: 400, width: 720, height: 480 });
