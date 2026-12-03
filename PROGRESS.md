@@ -5,6 +5,12 @@ Build a frontend-only Vanilla JS/Vite MVP from `TiMed_original.html`, preserving
 
 ## Current stage
 
+12 — Demo catalog update: six EAN-13 entries appended to `data/medications.json`. The previous five entries are unchanged. Trombopol is 75 mg; the full Ecotex code is `4620006500098`. The Tatkhimpharmpreparaty Mukaltin label includes its manufacturer so the existing OCR hint for the original Mukaltin is preserved.
+
+- Local checks: six new entries passed the existing catalog validator, EAN-13 check digits and barcode lookup. Edge decoded six synthetic EAN-13 images and the existing Biovit barcode through the scanner file flow; all expiry fields stayed blank. Tests 40/40 and production build passed. Next: deploy the catalog-only change via Vercel and verify the public catalog.
+
+### Stage 11
+
 11 — P0 fiscal QR receipt import in local `feature/fiscal-qr-receipts` from `main` at `3f5fb13`. The real receipt gives public JSON with two goods (2 and 1 packs, 47 KGS) after removing the extra `?`; browser CORS requires the narrowly scoped `/api/fiscal-receipt` function. Camera, photo and link share the existing review; OCR remains the fallback, and duplicate warnings use a local receipt fingerprint.
 
 - Verified: 40/40 automated tests, production build (77 modules), and 36 Edge viewport checks. Local production preview imported the real receipt by link, QR photo and synthetic camera; verified cancellation and track release, Tesseract fallback with a synthetic receipt, ordinary EAN-13, confirmation, duplicate warning, storage quota rollback and legacy backup.
