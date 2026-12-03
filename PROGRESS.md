@@ -7,7 +7,8 @@ Build a frontend-only Vanilla JS/Vite MVP from `TiMed_original.html`, preserving
 
 12 — Demo catalog update: six EAN-13 entries appended to `data/medications.json`. The previous five entries are unchanged. Trombopol is 75 mg; the full Ecotex code is `4620006500098`. The Tatkhimpharmpreparaty Mukaltin label includes its manufacturer so the existing OCR hint for the original Mukaltin is preserved.
 
-- Local checks: six new entries passed the existing catalog validator, EAN-13 check digits and barcode lookup. Edge decoded six synthetic EAN-13 images and the existing Biovit barcode through the scanner file flow; all expiry fields stayed blank. Tests 40/40 and production build passed. Next: deploy the catalog-only change via Vercel and verify the public catalog.
+- Local checks: six new entries passed the existing catalog validator, EAN-13 check digits and barcode lookup. Tests 40/40 and production build passed.
+- [Production Vercel deployment](https://vercel.com/tilekich-s-projects/timed/5Ftn1KuCzPQPFwVcoJVLJKnAxBuB) serves catalog-only commit `152fc20` on `timed-omega.vercel.app`. The public catalog matches the source (11 entries). Edge decoded six synthetic EAN-13 images and the existing Biovit barcode through the file scanner on production; all expiry fields stayed blank, with no uncaught JS errors. Physical camera testing remains pending.
 
 ### Stage 11
 
