@@ -5,6 +5,12 @@ Build a frontend-only Vanilla JS/Vite MVP from `TiMed_original.html`, preserving
 
 ## Current stage
 
+14 — Scanner zoom slider. The shared scanner uses one range input below the frame, with the reported camera bounds and step (`any` when no step is reported). The readout reflects the track settings; rapid input keeps the latest value and spaces hardware calls by at least 120 ms after the previous call. No zoom control appears when the camera exposes no usable range.
+
+- Local: 45/45 tests and production build; Edge synthetic video verified fractional zoom, rapid input without overlapping calls, autofocus constraints, matching crop, EAN-13, fiscal QR and an unsupported-zoom camera. Publish to `development` Preview only; production `main` remains `152fc20`. Physical mobile verification is pending.
+
+### Stage 13
+
 13 — Scanner optics and zoom. Local rollback branch `backup/pre-scanner-zoom` points to the current production commit `152fc20`. The scanner prefers a labeled 1×/main rear lens and retries the default camera if the preferred device fails. It reads the track zoom range and actual value, applies supported 1×/2×/3× presets without dropping capture or continuous-focus constraints, and decodes the same centered crop that the video displays. The catalog, OCR, fiscal API and local storage are unchanged.
 
 - Verified locally: 44/44 tests, production build, and 36 Edge viewport checks with no uncaught JS errors. Synthetic live video verified the zoom controls and focus constraints, EAN-13 outside/inside the visible frame, receipt QR and scanning without zoom. File scanning still recognized all seven tested EAN-13 images.

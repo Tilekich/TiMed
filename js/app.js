@@ -50,6 +50,7 @@ let toastTimer = null;
 let scannerJob = null;
 let lastScannerDevice = null;
 let scannerCamera = null;
+let scannerZoomRequest = null;
 let scanHandled = false;
 let scannerForReceipt = false;
 let editingMedId = null;
@@ -1859,27 +1860,49 @@ function scanDiagnostic({ stage, method, label, detail, error }) {
   if (lines.at(-1) !== line) log.textContent = [...lines.slice(-23), line].join('\n') + '\n';
 }
 
-function renderScannerZoom(camera, busy = false) {
-  const zoom = $('#scanner-zoom');
-  const { levels, current } = camera?.getZoom() ?? { levels: [] };
-  zoom.hidden = !levels.length;
-  for (const button of $$('[data-zoom]', zoom)) {
-    const level = Number(button.dataset.zoom);
-    button.hidden = !levels.includes(level);
-    button.disabled = busy;
-    button.setAttribute('aria-pressed', String(Math.abs(current - level) < 0.01));
+function renderScannerZoom(camera, { disabled = false, keepThumb = false } = {}) {
+  const range = camera?.getZoom();
+  $('#scanner-zoom').hidden = !range;
+  if (!range) return;
+  const input = $('#scanner-zoom-range');
+  if (!keepThumb) {
+    input.min = range.min;
+    input.max = range.max;
+    input.step = range.step ?? 'any';
+    input.value = range.current ?? range.min;
   }
+  input.disabled = disabled;
+  $('#scanner-zoom-value').textContent = range.current === null ? '—' : `${Number(range.current.toFixed(3))}×`;
 }
+
+const SCANNER_AIM_HINT = 'Наведите камеру на код. Если он размыт, отодвиньте упаковку.';
+const SCANNER_ZOOM_ERROR = 'Камера не подтвердила изменение зума. Сканирование продолжается.';
 
 async function changeScannerZoom(level) {
   const camera = scannerCamera;
-  if (!camera) return;
-  renderScannerZoom(camera, true);
-  const applied = await camera.setZoom(level);
-  if (scannerCamera !== camera) return;
-  renderScannerZoom(camera);
-  if (applied) setScanStatus(`Зум камеры: ${level}×. Наведите камеру на код.`);
-  else setScanStatus('Камера не подтвердила изменение зума. Сканирование продолжается.', 'error');
+  if (!camera || !Number.isFinite(level)) return;
+  if (scannerZoomRequest?.camera === camera) {
+    scannerZoomRequest.level = level;
+    return;
+  }
+  const request = { camera, level };
+  scannerZoomRequest = request;
+  // Keep only the latest position while the camera is busy or cooling down.
+  const ZOOM_INTERVAL_MS = 120;
+  while (scannerCamera === camera && request.level !== null) {
+    const requested = request.level;
+    request.level = null;
+    const applied = await camera.setZoom(requested);
+    if (scannerCamera !== camera) break;
+    renderScannerZoom(camera, { keepThumb: request.level !== null });
+    if (!applied && request.level === null) {
+      setScanStatus(SCANNER_ZOOM_ERROR, 'error');
+    } else if (applied && $('#scanner-status').textContent === SCANNER_ZOOM_ERROR) {
+      setScanStatus(SCANNER_AIM_HINT);
+    }
+    await new Promise((resolve) => setTimeout(resolve, ZOOM_INTERVAL_MS));
+  }
+  if (scannerZoomRequest === request) scannerZoomRequest = null;
 }
 
 async function startScanner(facing = 'environment', tryAnother = false) {
@@ -1928,8 +1951,8 @@ async function startScanner(facing = 'environment', tryAnother = false) {
     scannerCamera = camera;
     lastScannerDevice = { facing, id: camera.deviceId };
     frame.classList.add('is-live');
-    setScanStatus('Наведите камеру на код. Если он размыт, отодвиньте упаковку.');
-    renderScannerZoom(camera, true);
+    setScanStatus(SCANNER_AIM_HINT);
+    renderScannerZoom(camera, { disabled: true });
     await camera.ready;
     if (scannerCamera === camera) renderScannerZoom(camera);
   } catch (error) {
@@ -2125,9 +2148,6 @@ function handleAction(action, element) {
       break;
     case 'scan-retry':
       startScanner($('#scanner-camera').value, true);
-      break;
-    case 'scan-zoom':
-      changeScannerZoom(Number(data.zoom));
       break;
     case 'scan-cancel':
       if (scannerForReceipt) $('#receipt-progress').textContent = 'Сканирование отменено. Выберите фото или вставьте ссылку.';
@@ -2343,7 +2363,9 @@ document.addEventListener('submit', (event) => {
 });
 
 document.addEventListener('input', (event) => {
-  if (event.target.id === 'kit-search') {
+  if (event.target.id === 'scanner-zoom-range') {
+    void changeScannerZoom(event.target.valueAsNumber);
+  } else if (event.target.id === 'kit-search') {
     kitQuery = event.target.value;
     const user = me();
     const list = $('#kit-list');

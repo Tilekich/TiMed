@@ -83,12 +83,11 @@
         </div>
       </div>
 
-      <p class="scanner__status" id="scanner-status" role="status">Запрос доступа к камере…</p>
-      <div class="scanner__zoom" id="scanner-zoom" role="group" aria-label="Зум камеры" hidden>
-        <button class="btn btn--dark-ghost btn--sm" type="button" data-action="scan-zoom" data-zoom="1" aria-pressed="false">1×</button>
-        <button class="btn btn--dark-ghost btn--sm" type="button" data-action="scan-zoom" data-zoom="2" aria-pressed="false">2×</button>
-        <button class="btn btn--dark-ghost btn--sm" type="button" data-action="scan-zoom" data-zoom="3" aria-pressed="false">3×</button>
+      <div class="scanner__zoom" id="scanner-zoom" hidden>
+        <input id="scanner-zoom-range" type="range" aria-label="Зум камеры">
+        <output id="scanner-zoom-value" for="scanner-zoom-range">—</output>
       </div>
+      <p class="scanner__status" id="scanner-status" role="status">Запрос доступа к камере…</p>
       <label class="field" style="color:white;max-width:320px;margin:8px auto">
         <span class="field__label">Камера</span>
         <select id="scanner-camera">

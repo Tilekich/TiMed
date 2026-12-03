@@ -119,8 +119,6 @@ async function scannerFocus(track, diagnostics, signal) {
   }
 }
 
-const SCANNER_ZOOM_LEVELS = [1, 2, 3];
-
 function scannerZoom(track) {
   let zoom;
   let current;
@@ -128,19 +126,25 @@ function scannerZoom(track) {
     current = track.getSettings?.()?.zoom;
     zoom = track.getCapabilities?.()?.zoom;
   } catch {
-    return { current, levels: [] };
+    return null;
   }
   if (!zoom || !Number.isFinite(zoom.min) || !Number.isFinite(zoom.max) || zoom.min >= zoom.max) {
-    return { current, levels: [] };
+    return null;
   }
   const { min, max, step } = zoom;
-  const levels = SCANNER_ZOOM_LEVELS.filter((level) => {
-    if (level < min || level > max) return false;
-    if (!(step > 0)) return true;
-    const steps = (level - min) / step;
-    return Math.abs(steps - Math.round(steps)) < 0.001;
-  });
-  return { current, levels, min, max };
+  return { current: Number.isFinite(current) ? current : null, min, max,
+    step: Number.isFinite(step) && step > 0 ? step : null };
+}
+
+function supportsZoom(range, level) {
+  if (!range || !Number.isFinite(level) || level < range.min || level > range.max) return false;
+  if (range.step === null) return true;
+  const steps = (level - range.min) / range.step;
+  return Math.abs(steps - Math.round(steps)) < 0.001;
+}
+
+function zoomMatches(current, level, step) {
+  return current != null && Math.abs(current - level) < Math.max(0.000001, Math.min(0.001, (step ?? 0.01) / 4));
 }
 
 function scannerControls(track, diagnostics, signal, facing) {
@@ -148,7 +152,10 @@ function scannerControls(track, diagnostics, signal, facing) {
   let pending = scannerFocus(track, diagnostics, signal);
   function setZoom(level) {
     pending = pending.then(async () => {
-      if (signal.aborted || track.readyState === 'ended' || !getZoom().levels.includes(level)) return false;
+      if (signal.aborted || track.readyState === 'ended') return false;
+      const range = getZoom();
+      if (!supportsZoom(range, level)) return false;
+      if (zoomMatches(range.current, level, range.step)) return true;
       try {
         // Applying constraints replaces the previous set. Keep the capture and focus
         // constraints and replace only zoom; old advanced zoom entries would compete.
@@ -156,8 +163,8 @@ function scannerControls(track, diagnostics, signal, facing) {
         const other = advanced.map(({ zoom, ...entry }) => entry).filter((entry) => Object.keys(entry).length);
         await track.applyConstraints({ ...constraints, advanced: [...other, { zoom: level }] });
         if (signal.aborted) return false;
-        const { current } = getZoom();
-        const applied = Math.abs(current - level) < 0.01;
+        const current = getZoom()?.current;
+        const applied = zoomMatches(current, level, range.step);
         diagnostics({ stage: 'zoom', detail: applied ? `${current}×` : `${level}× requested, ${current ?? 'unknown'}× reported` });
         return applied;
       } catch (error) {
@@ -168,9 +175,9 @@ function scannerControls(track, diagnostics, signal, facing) {
     return pending;
   }
 
-  const { current, levels, min, max } = getZoom();
-  diagnostics({ stage: 'zoom', detail: `${current ?? 'unknown'}× · ${min == null ? 'no zoom range' : `${min}–${max}×`}` });
-  const ready = facing === 'environment' && levels.includes(1) && !(Math.abs(current - 1) < 0.01)
+  const range = getZoom();
+  diagnostics({ stage: 'zoom', detail: range ? `${range.current ?? 'unknown'}× · ${range.min}–${range.max}×` : 'no zoom range' });
+  const ready = facing === 'environment' && supportsZoom(range, 1) && !zoomMatches(range.current, 1, range.step)
     ? setZoom(1) : pending;
   return { getZoom, setZoom, ready };
 }

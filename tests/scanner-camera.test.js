@@ -204,10 +204,11 @@ test('rear zoom starts at supported 1× and repeated zoom keeps capture constrai
     media: { getUserMedia: async () => stream }, diagnostics: (entry) => log.push(entry),
   });
   await camera.ready;
-  assert.deepEqual(camera.getZoom(), { current: 1, levels: [1, 2, 3], min: 0.5, max: 3 });
+  assert.deepEqual(camera.getZoom(), { current: 1, min: 0.5, max: 3, step: 0.25 });
+  assert.equal(await camera.setZoom(1.5), true);
+  assert.equal(await camera.setZoom(2.75), true);
   assert.equal(await camera.setZoom(2), true);
-  assert.equal(await camera.setZoom(3), true);
-  assert.equal(await camera.setZoom(2), true);
+  assert.equal(await camera.setZoom(2.1), false);
   assert.deepEqual(calls.at(-1), {
     width: { ideal: 1280 }, facingMode: { exact: 'environment' },
     advanced: [{ focusMode: 'continuous' }, { zoom: 2 }],
@@ -218,27 +219,41 @@ test('rear zoom starts at supported 1× and repeated zoom keeps capture constrai
   assert.equal(calls.length, 5);
 });
 
-test('unsupported presets and zoom refused or ignored by the browser leave the stream active', async () => {
+test('unsupported zoom and values refused or ignored by the browser leave the stream active', async () => {
   const { track, stream } = lens('main', 'Back Main Camera', 'environment');
   const video = preview();
   let calls = 0;
   let fail = true;
   track.getSettings = () => ({ deviceId: 'main', facingMode: 'environment', zoom: 1 });
   const camera = await openScannerCamera(video, 'environment', { media: { getUserMedia: async () => stream } });
-  assert.deepEqual(camera.getZoom().levels, []);
+  assert.equal(camera.getZoom(), null);
   assert.equal(await camera.setZoom(2), false);
   track.getCapabilities = () => ({ zoom: { min: 1, max: 2.8, step: 0.2 } });
   track.applyConstraints = async () => {
     calls++;
     if (fail) throw new DOMException('Zoom denied', 'NotAllowedError');
   };
-  assert.deepEqual(camera.getZoom().levels, [1, 2]);
+  assert.deepEqual(camera.getZoom(), { current: 1, min: 1, max: 2.8, step: 0.2 });
   assert.equal(await camera.setZoom(3), false);
   assert.equal(await camera.setZoom(2), false);
   fail = false;
   assert.equal(await camera.setZoom(2), false);
   assert.equal(calls, 2);
   assert.equal(video.srcObject, stream);
+  camera.stop();
+});
+
+test('a camera without a discrete zoom step accepts fractional values throughout its reported range', async () => {
+  const { track, stream } = lens('main', 'Back Main Camera', 'environment');
+  let zoom = 1.25;
+  track.getSettings = () => ({ deviceId: 'main', facingMode: 'environment', zoom });
+  track.getCapabilities = () => ({ zoom: { min: 1.25, max: 2.75 } });
+  track.applyConstraints = async ({ advanced }) => { zoom = advanced.at(-1).zoom; };
+  const camera = await openScannerCamera(preview(), 'environment', { media: { getUserMedia: async () => stream } });
+  assert.deepEqual(camera.getZoom(), { current: 1.25, min: 1.25, max: 2.75, step: null });
+  assert.equal(await camera.setZoom(1), false);
+  assert.equal(await camera.setZoom(1.625), true);
+  assert.equal(camera.getZoom().current, 1.625);
   camera.stop();
 });
 
