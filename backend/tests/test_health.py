@@ -36,6 +36,7 @@ def test_health_when_database_refuses_connections():
         settings = Settings(
             database_url=f"postgresql+psycopg://api:synthetic-secret@127.0.0.1:{port}/timed?sslmode=disable",
             connect_timeout_seconds=2,
+            auth_enabled=False,
         )
         with TestClient(create_app(settings)) as client:
             live = client.get("/v1/health/live")

@@ -50,6 +50,7 @@ class Settings(DatabaseSettings):
     pool_size: int = Field(default=5, ge=1)
     pool_timeout_seconds: int = Field(default=3, ge=1)
     statement_timeout_ms: int = Field(default=3000, ge=1)
+    auth_enabled: bool = False
 
     validate_url = field_validator("database_url")(_validate_url)
 
