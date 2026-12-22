@@ -1,5 +1,20 @@
 # TiMed — progress
 
+## 2026-12-22 — PostgreSQL architecture v1.0 accepted
+
+[PR #1](https://github.com/Tilekich/TiMed/pull/1) merged into `development`
+as `c349c9f` (reviewed schema at `9e03c35`). GitHub and local `git merge-tree`
+confirmed a conflict-free merge. This revision is the PostgreSQL v1.0
+baseline for future development. `database/schema.sql` and `database/verify.sql`
+remain the reference DDL and checks for an empty PostgreSQL instance.
+
+Before merge: 46/46 Web tests and Vite production build passed. The reviewed
+revision passed PostgreSQL 17.12 checks for 37 tables, concurrent writes and
+revocation, RLS and transaction identity; the 88,537-record trial import
+rolled back. The [handoff](HANDOFF.md#архитектура-postgresql-v10) records the
+remaining risks and conditions for resuming. Architecture work is complete;
+resume only after explicit approval of the next stage. `main` was not changed.
+
 ## 2026-12-22 — PR #1 architecture review
 
 Base `24c2dd2`, `feature/database-design`. Revised `database/schema.sql` and
