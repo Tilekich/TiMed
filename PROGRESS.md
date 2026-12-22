@@ -1,5 +1,24 @@
 # TiMed — progress
 
+## 2026-12-22 — stage 3.3, closed catalog staging
+
+PR #3 passed its final audit and merged at `8eeb889`. Branch
+`feature/catalog-staging` implements the remaining stage 3 roadmap item:
+a closed, restartable snapshot loader following the approved source and
+staging contract. Added the CLI under `backend/timed/ingest/` and a narrow
+grant for checkpoint metadata in revision `0003_catalog_staging`.
+The approved schema and catalogue release logic remain unchanged.
+
+- 28/28 backend tests passed on PostgreSQL 17.12 and local Keycloak 26.8.4.
+  Verified atomic batch rollback and resume with a different batch size,
+  concurrent loads, zero inserts on retry, role separation, exact JSONB
+  values and a synthetic `pg_dump`/`pg_restore` round trip to a separate
+  empty database with replay. No actual registry snapshots were opened.
+- 46/46 Web tests and Vite build passed; Web files and `main` are unchanged.
+  Next: review stage 3.3. Production catalogue normalization and release
+  are outside this stage. PostgreSQL TLS, physical Android/iOS and sync
+  revocation remain mandatory before release.
+
 ## 2026-12-22 — stage 3.2, accounts and authentication
 
 PR #2 was conflict-free locally and on GitHub and merged into `development`
