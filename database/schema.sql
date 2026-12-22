@@ -25,6 +25,8 @@ CREATE TABLE ingest.imports (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   source_id uuid NOT NULL REFERENCES ingest.sources,
   file_sha256 ingest.digest NOT NULL,
+  upstream_sha256 ingest.digest,
+  published_on date,
   source_version text,
   parser_version catalog.label NOT NULL,
   fetched_at timestamptz NOT NULL,
@@ -110,6 +112,7 @@ CREATE TABLE catalog.packages (
   presentation text,
   basis_record uuid NOT NULL REFERENCES ingest.records,
   supersedes uuid REFERENCES catalog.packages,
+  UNIQUE(product_id,id),
   CHECK (supersedes <> id),
   CHECK ((size_value IS NULL) = (size_unit IS NULL))
 );
@@ -118,8 +121,24 @@ CREATE TABLE catalog.package_sources (
   package_id uuid NOT NULL REFERENCES catalog.packages,
   record_id uuid NOT NULL REFERENCES ingest.records,
   field_map jsonb NOT NULL DEFAULT '{}',
+  label_raw text,
+  dosage_text text,
+  dosage_method text CHECK (dosage_method IN ('source','label_parser','manual')),
+  dosage_normalized_by_source text,
+  package_level text CHECK (package_level IN ('primary','secondary','group')),
+  primary_type text,
+  primary_count_text text,
+  primary_size_text text,
+  primary_description text,
+  secondary_type text,
+  secondary_quantity catalog.amount,
+  volume_text text,
+  is_active boolean,
+  CHECK ((dosage_text IS NULL) = (dosage_method IS NULL)),
+  CHECK (jsonb_typeof(field_map)='object'),
   PRIMARY KEY(package_id, record_id)
 );
+CREATE INDEX package_sources_record ON catalog.package_sources(record_id);
 CREATE TABLE catalog.package_makers (
   package_id uuid NOT NULL,
   record_id uuid NOT NULL,
@@ -130,19 +149,26 @@ CREATE TABLE catalog.package_makers (
 );
 CREATE TABLE catalog.registrations (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-  package_id uuid NOT NULL,
-  record_id uuid NOT NULL,
+  product_id uuid NOT NULL REFERENCES catalog.products,
+  package_id uuid,
+  record_id uuid NOT NULL REFERENCES ingest.records,
   country catalog.country NOT NULL,
   number text,
+  holder_raw text,
+  source_status text,
+  is_active boolean,
   valid_from date,
   valid_to date,
   CHECK (valid_to >= valid_from),
+  FOREIGN KEY(product_id,package_id) REFERENCES catalog.packages(product_id,id),
   FOREIGN KEY(package_id, record_id) REFERENCES catalog.package_sources
 );
+CREATE INDEX registration_lookup ON catalog.registrations(country,number);
+CREATE INDEX registration_product ON catalog.registrations(product_id,package_id);
 
 CREATE FUNCTION catalog.valid_gtin14(v text) RETURNS boolean
 LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE AS $$
-  SELECT CASE WHEN v ~ '^[0-9]{14}$' THEN
+  SELECT CASE WHEN v ~ '^[0-9]{14}$' AND v <> '00000000000000' THEN
     (SELECT sum(substr(v,i,1)::int * CASE WHEN i%2=1 THEN 3 ELSE 1 END)
        FROM generate_series(1,14) i) % 10 = 0
   ELSE false END
@@ -162,6 +188,8 @@ CREATE TABLE catalog.claims (
   record_id uuid NOT NULL,
   raw_code catalog.label NOT NULL,
   digits text NOT NULL CHECK (digits ~ '^([0-9]{8}|[0-9]{12,14})$'),
+  -- Raw GTIN field, not the entire GS1 carrier. Never strip arbitrary letters.
+  CHECK (digits = regexp_replace(normalize(raw_code, NFKC), '[[:space:]-]+', '', 'g')),
   CHECK (gtin = lpad(digits,14,'0')),
   FOREIGN KEY(package_id, record_id) REFERENCES catalog.package_sources,
   UNIQUE (gtin, market, package_id, record_id),
@@ -171,10 +199,16 @@ CREATE TABLE catalog.conflicts (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   gtin text NOT NULL REFERENCES catalog.gtin_cases,
   category catalog.label NOT NULL,
+  snapshot_fingerprint ingest.digest,
+  analysis_version catalog.label NOT NULL,
   evidence jsonb NOT NULL,
+  CHECK (jsonb_typeof(evidence)='object'),
   detected_at timestamptz NOT NULL DEFAULT now(),
   UNIQUE (gtin, id)
 );
+CREATE INDEX conflict_lookup ON catalog.conflicts(gtin);
+CREATE UNIQUE INDEX conflict_replay ON catalog.conflicts
+  (gtin, analysis_version, category, snapshot_fingerprint) WHERE snapshot_fingerprint IS NOT NULL;
 CREATE TABLE catalog.conflict_claims (
   gtin text NOT NULL,
   conflict_id uuid NOT NULL,
@@ -221,13 +255,25 @@ CREATE TRIGGER current_review BEFORE INSERT ON catalog.reviews
 
 -- Internal candidate view. Distribution still requires clearance of ALL contributing fields.
 CREATE VIEW catalog.reviewed_gtins AS
- SELECT r.gtin, r.market, c.package_id, r.id AS review_id, r.revision
+ SELECT r.gtin, r.market, c.package_id, r.id AS review_id, r.revision,
+   (EXISTS (SELECT FROM catalog.claims other WHERE other.gtin=c.gtin AND other.id<>c.id)
+    OR EXISTS (SELECT FROM catalog.conflicts f WHERE f.gtin=c.gtin)) AS manual_only
  FROM catalog.reviews r JOIN catalog.gtin_cases g USING(gtin,revision)
  JOIN catalog.claims c ON c.id=r.selected_claim
+ JOIN catalog.package_sources ps ON (ps.package_id,ps.record_id)=(c.package_id,c.record_id)
  JOIN ingest.records x ON x.id=c.record_id
  JOIN ingest.imports i ON i.id=x.import_id
  JOIN ingest.sources s ON s.id=i.source_id
- WHERE r.decision='approve' AND i.state='published' AND s.distribution='permitted';
+ WHERE r.decision='approve' AND i.state='published' AND s.distribution='permitted'
+   AND ps.is_active IS TRUE
+   AND EXISTS (
+     SELECT FROM catalog.packages p
+     JOIN catalog.registrations reg ON reg.product_id=p.product_id
+       AND (reg.package_id IS NULL OR reg.package_id=p.id)
+     JOIN ingest.records rr ON rr.id=reg.record_id
+     WHERE p.id=c.package_id AND reg.country=c.market AND rr.import_id=i.id
+       AND reg.is_active IS TRUE AND reg.valid_from<=CURRENT_DATE
+       AND reg.valid_to>=CURRENT_DATE);
 
 CREATE TABLE app.accounts (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),

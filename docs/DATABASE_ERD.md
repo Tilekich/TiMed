@@ -27,7 +27,30 @@ erDiagram
     records ||--o{ package_sources : supplies
     package_sources ||--o{ package_makers : evidence
     manufacturers ||--o{ package_makers : role
-    package_sources ||--o{ registrations : registrations
+    products ||--o{ registrations : registered_product
+    records ||--o{ registrations : registration_evidence
+    package_sources o|..o{ registrations : optional_package_scope
+    package_sources {
+        uuid package_id PK
+        uuid record_id PK
+        text dosage_text
+        text dosage_method
+        text dosage_normalized_by_source
+        text primary_description
+        numeric secondary_quantity
+        text package_level
+        boolean is_active
+    }
+    registrations {
+        uuid id PK
+        uuid product_id FK
+        uuid package_id FK
+        uuid record_id FK
+        text country
+        text source_status
+        date valid_from
+        date valid_to
+    }
     records {
         uuid id PK
         uuid import_id FK
@@ -53,6 +76,14 @@ erDiagram
     claims ||--o{ conflict_claims : participates
     gtin_cases ||--o{ reviews : decisions
     claims o|..o{ reviews : selected
+    gtin_conflicts {
+        uuid id PK
+        text gtin FK
+        text category
+        text analysis_version
+        text snapshot_fingerprint
+        jsonb evidence
+    }
     gtin_cases {
         text gtin PK
         bigint revision

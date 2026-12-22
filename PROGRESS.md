@@ -1,5 +1,18 @@
 # TiMed — progress
 
+## 2026-12-22 — stage 2.1, local source verification
+
+Base `35e25ca` on `feature/database-design`. Access to private data restored.
+Verified snapshots at `1fdc670`, all 30 manifest checks, four SQLite databases,
+14/14 data tests and 46/46 Web tests; Vite production build passed. Reproduced
+the first-pass GTIN log except generation time. Secondary clinical categories
+remain report-level evidence; no automatic medical decisions were made.
+Updated schema, SQL checks and all seven design documents. Tested PostgreSQL
+17.12 with synthetic checks and 88,537 input records in a temporary cluster;
+83,518 package rows, 82,610 claims, 685 groups, no new claims on replay.
+Rolled back and stopped the cluster. Next: review design and permissions,
+verify expert annotations and concurrency before implementation. No push.
+
 ## 2026-12-22 — stage 2, database design (local review only)
 
 Base `development@ea259b1`, branch `feature/database-design`. The stage 2 request

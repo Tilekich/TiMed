@@ -23,12 +23,25 @@ BEGIN
   INSERT INTO catalog.products(basis_record) VALUES(rec) RETURNING id INTO prod;
   INSERT INTO catalog.packages(product_id,basis_record) VALUES(prod,rec) RETURNING id INTO pkg;
   INSERT INTO catalog.packages(product_id,basis_record) VALUES(prod,rec) RETURNING id INTO alt;
-  INSERT INTO catalog.package_sources(package_id,record_id) VALUES(pkg,rec),(alt,rec);
+  INSERT INTO catalog.package_sources(package_id,record_id,is_active) VALUES(pkg,rec,true),(alt,rec,NULL);
+  INSERT INTO catalog.registrations(product_id,record_id,country,is_active,valid_from,valid_to)
+    VALUES(prod,rec,'KG',true,current_date-1,current_date+1);
+  BEGIN
+    INSERT INTO catalog.registrations(product_id,record_id,country,valid_from,valid_to)
+      VALUES(prod,rec,'KG',current_date,current_date-1);
+    RAISE EXCEPTION 'inverted registration accepted';
+  EXCEPTION WHEN check_violation THEN NULL; END;
+  ASSERT NOT catalog.valid_gtin14('00000000000000');
   BEGIN
     INSERT INTO catalog.gtin_cases(gtin) VALUES('00000000000018');
     RAISE EXCEPTION 'bad check digit accepted';
   EXCEPTION WHEN check_violation THEN NULL; END;
   INSERT INTO catalog.gtin_cases(gtin) VALUES(code);
+  BEGIN
+    INSERT INTO catalog.claims(gtin,market,package_id,record_id,raw_code,digits)
+      VALUES(code,'KG',pkg,rec,'00000018','00000017');
+    RAISE EXCEPTION 'raw code mismatch accepted';
+  EXCEPTION WHEN check_violation THEN NULL; END;
   INSERT INTO catalog.claims(gtin,market,package_id,record_id,raw_code,digits)
     VALUES(code,'KG',pkg,rec,'00000017','00000017') RETURNING id INTO c;
   ASSERT NOT EXISTS(SELECT FROM catalog.reviewed_gtins);
@@ -37,10 +50,18 @@ BEGIN
   ASSERT NOT EXISTS(SELECT FROM catalog.reviewed_gtins);
   UPDATE ingest.sources SET distribution='permitted' WHERE id=src;
   ASSERT (SELECT count(*) FROM catalog.reviewed_gtins)=1;
+  ASSERT NOT (SELECT manual_only FROM catalog.reviewed_gtins);
+  UPDATE catalog.registrations SET valid_to=NULL;
+  ASSERT NOT EXISTS(SELECT FROM catalog.reviewed_gtins);
+  UPDATE catalog.registrations SET valid_to=current_date+1;
   INSERT INTO catalog.claims(gtin,market,package_id,record_id,raw_code,digits)
     VALUES(code,'RU',alt,rec,code,code);
   ASSERT NOT EXISTS(SELECT FROM catalog.reviewed_gtins);
-  INSERT INTO catalog.conflicts(gtin,category,evidence) VALUES(code,'test','{}') RETURNING id INTO f;
+  INSERT INTO catalog.reviews(gtin,market,revision,decision,selected_claim,reviewer_ref,rationale)
+    VALUES(code,'KG',2,'approve',c,'fixture','second witness');
+  ASSERT (SELECT manual_only FROM catalog.reviewed_gtins);
+  INSERT INTO catalog.conflicts(gtin,category,analysis_version,evidence)
+    VALUES(code,'test','v1','{}') RETURNING id INTO f;
   INSERT INTO catalog.conflict_claims SELECT code,f,market,id FROM catalog.claims;
   SELECT revision INTO rev FROM catalog.gtin_cases WHERE gtin=code;
   ASSERT rev=5;
