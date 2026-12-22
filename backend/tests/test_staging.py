@@ -102,7 +102,10 @@ def test_cli_retry_exact_numbers_and_no_public_access(staging, tmp_path, monkeyp
     api = create_engine(runtime, poolclass=NullPool)
     try:
         with api.connect() as connection:
-            assert connection.scalar(text("SELECT count(*) FROM catalog.reviewed_gtins")) == 0
+            with pytest.raises(DBAPIError) as denied_review:
+                connection.execute(text("SELECT * FROM catalog.reviewed_gtins"))
+            assert denied_review.value.orig.sqlstate == "42501"
+            connection.rollback()
             with pytest.raises(DBAPIError) as denied:
                 connection.execute(text("SELECT raw FROM ingest.records"))
             assert denied.value.orig.sqlstate == "42501"
@@ -220,7 +223,7 @@ def test_postgresql_backup_restore_and_replay(staging, tmp_path, monkeypatch):
         with restored.connect() as connection:
             assert not connection.scalar(text("""
                 SELECT EXISTS (SELECT FROM pg_namespace
-                               WHERE nspname IN ('app', 'sync', 'catalog', 'ingest', 'auth'))
+                               WHERE nspname IN ('app', 'sync', 'catalog', 'ingest', 'auth', 'catalog_api'))
             """))
             if connection.scalar(text("SELECT to_regclass('public.alembic_version')")):
                 assert not connection.scalar(text("SELECT version_num FROM public.alembic_version"))

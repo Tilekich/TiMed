@@ -8,15 +8,15 @@ from sqlalchemy.orm import Session
 
 from timed.config import Settings, database_url
 
-_RUNTIME_ROLE_CHECK = """
+_LOGIN_ROLE_CHECK = """
     SELECT current_user = session_user
-       AND r.rolname <> 'timed_runtime'
+       AND r.rolname <> %(role)s
        AND NOT (r.rolsuper OR r.rolbypassrls OR r.rolcreaterole OR r.rolcreatedb
                 OR r.rolreplication)
-       AND pg_has_role(r.oid, 'timed_runtime', 'USAGE')
+       AND pg_has_role(r.oid, %(role)s, 'USAGE')
        AND NOT EXISTS (
            SELECT FROM pg_roles other_role
-           WHERE other_role.oid <> r.oid AND other_role.rolname <> 'timed_runtime'
+           WHERE other_role.oid <> r.oid AND other_role.rolname <> %(role)s
              AND pg_has_role(r.oid, other_role.oid, 'MEMBER')
        )
        AND NOT EXISTS (
@@ -28,21 +28,26 @@ _RUNTIME_ROLE_CHECK = """
        )
        AND NOT EXISTS (
            SELECT FROM pg_namespace
-           WHERE nspname IN ('app', 'sync', 'catalog', 'ingest', 'auth') AND nspowner = r.oid
+           WHERE nspname IN ('app', 'sync', 'catalog', 'ingest', 'auth', 'catalog_api') AND nspowner = r.oid
        )
     FROM pg_roles r WHERE r.rolname = session_user
 """
 
 
 class Database:
-    def __init__(self, settings: Settings):
+    def __init__(self, settings: Settings, *, catalog: bool = False):
         self.statement_timeout_ms = settings.statement_timeout_ms
+        self.login_role = "timed_catalog_read" if catalog else "timed_runtime"
+        url = settings.catalog_database_url if catalog else settings.database_url
+        if url is None:
+            raise ValueError("A dedicated catalog database URL is required")
+        search_path = "-c search_path=pg_catalog,pg_temp"
         self.engine = create_engine(
-            database_url(settings.database_url),
+            database_url(url),
             connect_args={
                 "connect_timeout": settings.connect_timeout_seconds,
                 "prepare_threshold": None,
-                "options": "-c search_path=pg_catalog,pg_temp",
+                "options": search_path + (" -c default_transaction_read_only=on" if catalog else ""),
             },
             isolation_level="READ COMMITTED",
             hide_parameters=True,
@@ -52,17 +57,16 @@ class Database:
             pool_pre_ping=True,
             pool_reset_on_return=None,
         )
-        event.listen(self.engine, "connect", self._check_runtime_role)
+        event.listen(self.engine, "connect", self._check_login_role)
         event.listen(self.engine, "reset", self._reset_connection)
 
-    @staticmethod
-    def _check_runtime_role(connection, _record):
+    def _check_login_role(self, connection, _record):
         if connection.info.server_version < 170000:
             raise SQLAlchemyError("TiMed requires PostgreSQL 17 or newer")
         with connection.transaction():
-            allowed = connection.execute(_RUNTIME_ROLE_CHECK).fetchone()
+            allowed = connection.execute(_LOGIN_ROLE_CHECK, {"role": self.login_role}).fetchone()
             if not allowed or not allowed[0]:
-                raise SQLAlchemyError("Expected a dedicated, unprivileged timed_runtime login")
+                raise SQLAlchemyError(f"Expected a dedicated, unprivileged {self.login_role} login")
 
     @staticmethod
     def _reset_connection(connection, _record, reset_state):

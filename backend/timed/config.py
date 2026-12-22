@@ -51,8 +51,14 @@ class Settings(DatabaseSettings):
     pool_timeout_seconds: int = Field(default=3, ge=1)
     statement_timeout_ms: int = Field(default=3000, ge=1)
     auth_enabled: bool = False
+    catalog_database_url: SecretStr | None = None
 
     validate_url = field_validator("database_url")(_validate_url)
+
+    @field_validator("catalog_database_url")
+    @classmethod
+    def validate_catalog_url(cls, value: SecretStr | None) -> SecretStr | None:
+        return _validate_url(value) if value is not None else None
 
 
 class MigrationSettings(DatabaseSettings):

@@ -1,5 +1,39 @@
 # TiMed — progress
 
+## 2026-12-22 — stage 4.2, catalog API
+
+PR #5 was conflict-free and merged at `42d39b1` after 17 PostgreSQL
+normalization/staging/restore tests, 46 Web tests, Vite and a clean
+Gitleaks scan. `feature/catalog-api` introduces a separate catalog
+reader, market-scoped search/detail functions and a conservative GTIN
+lookup. Migration `0005_catalog_api` grants only public-projection
+functions to a dedicated read-only login, seals published evidence and
+keeps restricted sources indistinguishable from unknown codes.
+
+- 45/45 backend tests on PostgreSQL 17.12 and Keycloak, including the
+  original `database/verify.sql` separately with rollback. Verified
+  publish/license/freshness/registration/retirement gates, global
+  review invalidation, provenance restrictions, cursor pagination and
+  direct database denials. No regional data was loaded or published.
+- Initial synthetic search timed out with 30,000 products. Added the
+  package/market claim index and a bounded admission check per candidate.
+  PostgreSQL plans used prefix indexes and indexed GTIN. Local API p95:
+  100 ms by name, 21 ms by substance, 75 ms for the broad title search,
+  22 ms for exact GTIN. See [catalog API](docs/CATALOG_API.md).
+- Final review for [PR #6](https://github.com/Tilekich/TiMed/pull/6), code
+  revision `d2611ca`: 45/45 backend tests rerun against PostgreSQL 17.12
+  and local Keycloak, including the 30,000-product synthetic benchmark.
+  `database/verify.sql` passed with rollback; Alembic upgraded to
+  `0005_catalog_api` and downgraded to `base` on a separate empty database.
+  46/46 Web tests, Vite build and dependency check passed. Gitleaks found
+  no secrets in history. Frontend, reference DDL and `main` are unchanged.
+- Stop at the stage 4.2 checkpoint in `development`. Follow
+  [the new-session handoff](HANDOFF.md#возобновление-после-этапа-42);
+  start another stage only on explicit instruction. Real catalog rights
+  clearance and publication remain separate, and the
+  [mandatory release checks](docs/DEVELOPMENT_ROADMAP.md#обязательные-проверки-перед-релизом)
+  remain open.
+
 ## 2026-12-22 — stage 4.1, closed catalog normalization
 
 PR #4 was conflict-free and merged at `1721b8e` after 14 PostgreSQL

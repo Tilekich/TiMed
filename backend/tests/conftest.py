@@ -10,7 +10,7 @@ from sqlalchemy.pool import NullPool
 from timed.config import LOOPBACK_IPS, Settings, database_url
 
 BACKEND = Path(__file__).resolve().parents[1]
-SCHEMAS = "('app', 'sync', 'catalog', 'ingest', 'auth')"
+SCHEMAS = "('app', 'sync', 'catalog', 'ingest', 'auth', 'catalog_api')"
 
 
 @pytest.fixture(scope="module")
@@ -33,7 +33,10 @@ def local_postgresql():
 
     owner = create_engine(owner_url, poolclass=NullPool, hide_parameters=True)
     alembic = Config(str(BACKEND / "alembic.ini"))
-    settings = Settings(database_url=runtime, pool_size=1, statement_timeout_ms=1000, auth_enabled=False)
+    settings = Settings(
+        database_url=runtime, pool_size=1, statement_timeout_ms=1000, auth_enabled=False,
+        catalog_database_url=None,
+    )
     with pytest.MonkeyPatch.context() as env:
         env.setenv("TIMED_MIGRATION_DATABASE_URL", migration)
         try:
