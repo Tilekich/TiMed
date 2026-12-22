@@ -1,4 +1,7 @@
 import json
+from collections.abc import Iterator
+from contextlib import contextmanager
+from decimal import Decimal
 from itertools import islice
 from pathlib import Path
 from uuid import UUID
@@ -43,6 +46,26 @@ class StagingSettings(DatabaseSettings):
     staging_database_url: SecretStr
 
     validate_url = field_validator("staging_database_url")(_validate_url)
+
+
+@contextmanager
+def import_connection(settings: StagingSettings) -> Iterator[Connection]:
+    engine = create_engine(
+        database_url(settings.staging_database_url), poolclass=NullPool, hide_parameters=True,
+        json_deserializer=lambda value: json.loads(value, parse_float=Decimal),
+        connect_args={
+            "connect_timeout": settings.connect_timeout_seconds,
+            "options": "-c search_path=pg_catalog,pg_temp -c lock_timeout=10000 -c statement_timeout=120000",
+        },
+    )
+    try:
+        with engine.connect() as connection:
+            with connection.begin():
+                if not connection.scalar(_ROLE_CHECK):
+                    raise SnapshotError("restricted_import_login_required")
+            yield connection
+    finally:
+        engine.dispose()
 
 
 class Progress:
@@ -195,36 +218,24 @@ def load_snapshot(
     if not 1 <= batch_size <= 256:
         raise SnapshotError("invalid_batch_size")
     manifest = read_manifest(manifest_path)
-    engine = create_engine(
-        database_url(settings.staging_database_url), poolclass=NullPool, hide_parameters=True,
-        connect_args={
-            "connect_timeout": settings.connect_timeout_seconds,
-            "options": "-c search_path=pg_catalog,pg_temp -c lock_timeout=10000 -c statement_timeout=120000",
-        },
-    )
-    try:
-        with verified_snapshot(snapshot_path, manifest.file_sha256) as snapshot, engine.connect() as connection:
+    with verified_snapshot(snapshot_path, manifest.file_sha256) as snapshot, import_connection(settings) as connection:
+        with connection.begin():
+            progress = _open_import(connection, manifest)
+            _, seen_checkpoint, _ = progress.lock(connection)
+        inserted = 0
+        try:
+            source = records(snapshot, manifest)
+            while batch := list(islice(source, batch_size)):
+                with connection.begin():
+                    inserted += _load_batch(connection, progress, batch)
+                seen_checkpoint = max(seen_checkpoint, batch[-1][0])
             with connection.begin():
-                if not connection.scalar(_ROLE_CHECK):
-                    raise SnapshotError("restricted_import_login_required")
-                progress = _open_import(connection, manifest)
-                _, seen_checkpoint, _ = progress.lock(connection)
-            inserted = 0
-            try:
-                source = records(snapshot, manifest)
-                while batch := list(islice(source, batch_size)):
-                    with connection.begin():
-                        inserted += _load_batch(connection, progress, batch)
-                    seen_checkpoint = max(seen_checkpoint, batch[-1][0])
-                with connection.begin():
-                    _finish(connection, progress)
-            except (SnapshotError, SQLAlchemyError, psycopg.Error) as error:
-                code = str(error) if isinstance(error, SnapshotError) else "batch_database_error"
-                with connection.begin():
-                    status, committed, state = progress.lock(connection)
-                    if status != "complete" and state == "staging" and committed == seen_checkpoint:
-                        progress.save(connection, committed, "failed", code)
-                raise SnapshotError(code) from None
-        return {"import_id": str(progress.snapshot_id), "rows": manifest.row_count, "inserted": inserted}
-    finally:
-        engine.dispose()
+                _finish(connection, progress)
+        except (SnapshotError, SQLAlchemyError, psycopg.Error) as error:
+            code = str(error) if isinstance(error, SnapshotError) else "batch_database_error"
+            with connection.begin():
+                status, committed, state = progress.lock(connection)
+                if status != "complete" and state == "staging" and committed == seen_checkpoint:
+                    progress.save(connection, committed, "failed", code)
+            raise SnapshotError(code) from None
+    return {"import_id": str(progress.snapshot_id), "rows": manifest.row_count, "inserted": inserted}

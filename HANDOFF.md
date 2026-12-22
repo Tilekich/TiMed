@@ -34,7 +34,8 @@ localStorage. Описание решений и результатов — в
 Этап 3.1 добавил отдельный фундамент FastAPI и Alembic. [Запуск и тесты
 бэкенда](docs/BACKEND_SETUP.md). На этапе 3.2 добавлены [OIDC, аккаунты и
 личная аптечка](docs/AUTHENTICATION.md). Этап 3.3 добавил [закрытый импорт
-снимков](docs/CATALOG_STAGING.md). Web пока работает с localStorage.
+снимков](docs/CATALOG_STAGING.md), а этап 4.1 — [адаптеры и закрытую
+нормализацию](docs/CATALOG_NORMALIZATION.md). Web пока работает с localStorage.
 
 ## Установка и проверка
 
