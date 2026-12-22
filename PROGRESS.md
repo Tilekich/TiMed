@@ -1,5 +1,18 @@
 # TiMed — progress
 
+## 2026-12-22 — stage 2, database design (local review only)
+
+Base `development@ea259b1`, branch `feature/database-design`. The stage 2 request
+authorizes PostgreSQL design and isolated tests only. Added `database/schema.sql`,
+`database/verify.sql`, and docs `DATABASE_AUDIT`, `DATABASE_DESIGN`, `DATABASE_ERD`,
+`DATA_MIGRATION_PLAN`, `GTIN_RESOLUTION_POLICY`, `BACKEND_ARCHITECTURE`,
+`DEVELOPMENT_ROADMAP` (`.md`). No frontend or production changes.
+Node tests 46/46, Vite build passed. PostgreSQL 17.12 accepted 36 tables, 53 FKs;
+synthetic transactional checks including RLS and GTIN revision invalidation passed.
+Private data clone required GitHub authentication unavailable in this environment.
+No restore, KG/RU verification or data tests performed. Next: authorized private
+checkout, complete source audit and review the design before implementation.
+
 ## 2026-12-22 — development handoff
 
 Base: `aa036a4`. Added `HANDOFF.md` and `.env.example` for a clean checkout.
