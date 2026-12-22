@@ -1,5 +1,14 @@
 # TiMed — progress
 
+## 2026-12-22 — stage 2.1, pre-publication checks
+
+Base `f536d25`, branch `feature/database-design`. Re-ran synthetic verification
+on PostgreSQL 17.12 (36 tables) and checked independent sessions for concurrent
+withdrawals, receipt uniqueness and cursor rollback. RLS checks covered an
+editor, a reader, a separate household, an unset identity and a revoked member.
+Results and remaining API/operational risks are in `docs/DATABASE_DESIGN.md`.
+Next: development PR for review; no merge or implementation.
+
 ## 2026-12-22 — stage 2.1, local source verification
 
 Base `35e25ca` on `feature/database-design`. Access to private data restored.
