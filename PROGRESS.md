@@ -1,5 +1,55 @@
 # TiMed — progress
 
+## 2026-12-22 — PR #1 architecture review
+
+Base `24c2dd2`, `feature/database-design`. Revised `database/schema.sql` and
+`database/verify.sql`: stable items across refills, private plans, account
+erasure, scoped roles, transaction identity, release expiry and ledger checks.
+PostgreSQL 17.12: 37 tables, SQL assertions, concurrent stock/receipt/cursor
+checks, role isolation and connection reuse passed. Fixed the risk of appending
+registration evidence to sealed snapshots. Concurrent membership revocation
+blocked a waiting runtime writer. Replayed 88,537 inputs with rollback, no new
+GTIN claims on retry. Web tests 46/46 and Vite build passed. Updated design,
+ERD, migration, GTIN policy, backend contract and roadmap. Shared ledger
+references remain pseudonymous; stock changes can reveal usage indirectly.
+Next: review PR #1 for retention policy and pool integration before any
+implementation. No merge, production migration or application changes.
+
+## 2026-12-22 — stage 2.1, pre-publication checks
+
+Base `f536d25`, branch `feature/database-design`. Re-ran synthetic verification
+on PostgreSQL 17.12 (36 tables) and checked independent sessions for concurrent
+withdrawals, receipt uniqueness and cursor rollback. RLS checks covered an
+editor, a reader, a separate household, an unset identity and a revoked member.
+Results and remaining API/operational risks are in `docs/DATABASE_DESIGN.md`.
+Next: development PR for review; no merge or implementation.
+
+## 2026-12-22 — stage 2.1, local source verification
+
+Base `35e25ca` on `feature/database-design`. Access to private data restored.
+Verified snapshots at `1fdc670`, all 30 manifest checks, four SQLite databases,
+14/14 data tests and 46/46 Web tests; Vite production build passed. Reproduced
+the first-pass GTIN log except generation time. Secondary clinical categories
+remain report-level evidence; no automatic medical decisions were made.
+Updated schema, SQL checks and all seven design documents. Tested PostgreSQL
+17.12 with synthetic checks and 88,537 input records in a temporary cluster;
+83,518 package rows, 82,610 claims, 685 groups, no new claims on replay.
+Rolled back and stopped the cluster. Next: review design and permissions,
+verify expert annotations and concurrency before implementation. No push.
+
+## 2026-12-22 — stage 2, database design (local review only)
+
+Base `development@ea259b1`, branch `feature/database-design`. The stage 2 request
+authorizes PostgreSQL design and isolated tests only. Added `database/schema.sql`,
+`database/verify.sql`, and docs `DATABASE_AUDIT`, `DATABASE_DESIGN`, `DATABASE_ERD`,
+`DATA_MIGRATION_PLAN`, `GTIN_RESOLUTION_POLICY`, `BACKEND_ARCHITECTURE`,
+`DEVELOPMENT_ROADMAP` (`.md`). No frontend or production changes.
+Node tests 46/46, Vite build passed. PostgreSQL 17.12 accepted 36 tables, 53 FKs;
+synthetic transactional checks including RLS and GTIN revision invalidation passed.
+Private data clone required GitHub authentication unavailable in this environment.
+No restore, KG/RU verification or data tests performed. Next: authorized private
+checkout, complete source audit and review the design before implementation.
+
 ## 2026-12-22 — development handoff
 
 Base: `aa036a4`. Added `HANDOFF.md` and `.env.example` for a clean checkout.
