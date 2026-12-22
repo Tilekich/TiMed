@@ -1,5 +1,26 @@
 # TiMed — progress
 
+## 2026-12-22 — stage 4.1, closed catalog normalization
+
+PR #4 was conflict-free and merged at `1721b8e` after 14 PostgreSQL
+staging/RLS/restore tests, 46 Web tests, Vite build and a clean Gitleaks run.
+`feature/catalog-normalization` adds read-only KG/RU SQLite and Web JSON
+adapters, a repeatable catalog projection and a manual GTIN review queue.
+The local private checkout remains at `1fdc670`; both source copies passed
+SHA-256, SQLite quick checks and FK checks.
+
+- Full isolated PostgreSQL 17.12 load: 88,537 source/staging rows, 81,794
+  technical products, 83,529 packages, 82,607 claims, 685 review groups, and
+  zero published results. A deliberate RU batch fault left 44,032 rows
+  committed; recovery processed 32,743 more. Full staging and normalization
+  replay added no rows and did not change GTIN case revisions. Verified that
+  API credentials cannot read closed packages. Original source hashes
+  still match; no private data files were added to TiMed.
+- PostgreSQL and Keycloak: 39/39 backend tests, dependency check passed.
+  Web: 46/46 tests and Vite build. Frontend and `main` are unchanged.
+- Next: review the stage 4.1 PR. Expert review, rights clearance, and
+  publication were not performed; the existing release checks remain open.
+
 ## 2026-12-22 — stage 3.3, closed catalog staging
 
 PR #3 passed its final audit and merged at `8eeb889`. Branch
