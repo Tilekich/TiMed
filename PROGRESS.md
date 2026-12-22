@@ -20,9 +20,16 @@ provisioned once outside Alembic. Setup: [BACKEND_SETUP](docs/BACKEND_SETUP.md).
 - Both Uvicorn health endpoints returned HTTP 200 on the migrated database;
   readiness returned 503 in tests before migration, after downgrade and
   when connections were refused. Web tests: 46/46; Vite build passed.
-- Next: verified session identity and API-level access revocation with sync.
-  Verified TLS is configured for remote connections; a remote deployment
-  and its certificate chain were not tested in this local stage.
+- Final review of `189e269`: reran 14/14 backend tests on local PostgreSQL
+  17.12, 46/46 Web tests, and the Vite production build. Web, catalog and
+  deployment files match `development@a0254cc`; `origin/main` remained at
+  `875f79d`. Reviewed the branch diff for credentials and private records:
+  no secrets, private records or data exports found. Stage 3.1 uses only
+  synthetic fixtures.
+- Still pending: actual PostgreSQL TLS, verified API session identity and
+  end-to-end access revocation with sync. Acceptance checks are listed in
+  [BACKEND_SETUP](docs/BACKEND_SETUP.md#проверки-для-следующих-этапов).
+  Next: review stage 3.1; await approval before starting another stage.
 
 ## 2026-12-22 — PostgreSQL architecture v1.0 accepted
 
