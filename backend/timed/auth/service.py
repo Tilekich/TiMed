@@ -105,16 +105,19 @@ class Accounts:
         with self.database.transaction() as session:
             self._revoke(session, identity.issuer, _digest(identity.session_id))
 
-    def revoke_web(self, handle: str) -> None:
-        if not OPAQUE_HANDLE.fullmatch(handle):
-            return
+    def revoke_web(self, handle: str, flow: str) -> None:
         with self.database.transaction() as session:
-            row = session.execute(text("""
-                DELETE FROM auth.web_sessions WHERE handle_hash = :handle
-                RETURNING issuer, session_hash
-            """), {"handle": _digest(handle)}).one_or_none()
-            if row is not None:
-                self._revoke(session, row.issuer, row.session_hash)
+            if OPAQUE_HANDLE.fullmatch(flow):
+                session.execute(text("DELETE FROM auth.web_flows WHERE state_hash = :state"), {
+                    "state": _digest(flow),
+                })
+            if OPAQUE_HANDLE.fullmatch(handle):
+                row = session.execute(text("""
+                    DELETE FROM auth.web_sessions WHERE handle_hash = :handle
+                    RETURNING issuer, session_hash
+                """), {"handle": _digest(handle)}).one_or_none()
+                if row is not None:
+                    self._revoke(session, row.issuer, row.session_hash)
 
     @staticmethod
     def _revoke(session: Session, issuer: str, session_hash: bytes) -> None:

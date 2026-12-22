@@ -27,7 +27,7 @@ $Keycloak = 'C:\local\keycloak-26.8.4'
 $env:KC_BOOTSTRAP_ADMIN_USERNAME = 'timed-test-admin'
 New-Item -ItemType Directory -Force "$Keycloak\data\import"
 Copy-Item backend/keycloak/timed-realm.json "$Keycloak\data\import"
-& "$Keycloak\bin\kc.bat" start --db=dev-mem --http-enabled=false `
+& "$Keycloak\bin\kc.bat" start --db=dev-mem --cache=local --http-enabled=false `
   --http-host=127.0.0.1 --hostname=https://127.0.0.1:8444 --https-port=8444 --import-realm `
   --https-certificate-file="$tls\localhost.crt" --https-certificate-key-file="$tls\localhost.key"
 ```
@@ -84,7 +84,8 @@ Web access token хранится на сервере в зашифрованн�
 срока. В cookie только непрозрачный идентификатор. Web refresh token не
 хранится: по истечении access token повторите OIDC-вход. Отзыв действует
 для всех токенов той же сессии провайдера в TiMed; другие сессии аккаунта
-не затрагиваются. Для блокировки аккаунта оператор отключает его в Keycloak
+не затрагиваются. Web-выход также аннулирует ещё не использованный запрос
+входа. Для блокировки аккаунта оператор отключает его в Keycloak
 и отзывает сессии; локальный `disabled_at` дополнительно запрещает доступ
 даже с действующим токеном. Операции, уже начатые до фиксации отзыва, могут
 завершиться. Хеши отозванных сессий сохраняются, пока не утверждён регламент

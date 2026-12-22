@@ -122,7 +122,7 @@ def logout(request: Request) -> Response:
 
     if request.headers.getlist("origin") != [accounts.oidc.settings.web_origin]:
         raise HTTPException(403, "Invalid origin", headers=_HEADERS)
-    accounts.revoke_web(request.cookies.get(_SESSION, ""))
+    accounts.revoke_web(request.cookies.get(_SESSION, ""), request.cookies.get(_FLOW, ""))
     response = RedirectResponse(accounts.oidc.end_session_url(), status_code=303, headers=_HEADERS)
     _delete_cookie(response, _SESSION)
     _delete_cookie(response, _FLOW)

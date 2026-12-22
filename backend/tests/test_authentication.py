@@ -201,6 +201,16 @@ def test_browser_rejects_forged_id_token_and_consumes_callback(authentication):
         assert connection.scalar(text("SELECT count(*) FROM app.accounts")) == 0
 
 
+def test_browser_logout_cancels_an_unconsumed_login(authentication):
+    client, provider, _ = authentication
+    params = _start_callback(client, provider, "/v1/auth/login")
+    flow_cookie = client.cookies.get("__Host-timed-flow")
+    assert client.post("/v1/auth/logout", headers={"Origin": ORIGIN}).status_code == 303
+    client.cookies.set("__Host-timed-flow", flow_cookie)
+    assert client.get("/v1/auth/callback", params=params).status_code == 401
+    assert provider.exchange_calls == 0
+
+
 def test_concurrent_provisioning_and_auth_revision_rollback(local_postgresql):
     owner, alembic, settings = local_postgresql
     command.upgrade(alembic, "0001_postgresql_v1")
