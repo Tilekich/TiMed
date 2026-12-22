@@ -1,5 +1,36 @@
 # TiMed — progress
 
+## 2026-12-22 — stage 3.1, backend foundation
+
+Base `development@a0254cc`, branch `feature/backend-foundation`. Added FastAPI,
+SQLAlchemy, Alembic, local database settings and role provisioning under
+`backend/` and `database/roles.sql`. The stage 3.1 request supersedes the
+frontend-only restriction for this separate backend. The approved 37-table
+DDL is unchanged; Alembic owns its transaction, and cluster roles are
+provisioned once outside Alembic. Setup: [BACKEND_SETUP](docs/BACKEND_SETUP.md).
+
+- PostgreSQL 17.12 on loopback with SCRAM: 14/14 backend tests. Verified failed
+  upgrade rollback, install/reinstall of 37 tables, downgrade, runtime RLS
+  on reused and simultaneous connections, and cleanup after exception,
+  database error and SQL cancellation (`57014`).
+- The approved `database/verify.sql` passed against the migrated schema and
+  rolled back. Running it directly as cluster administrator initially hit
+  an owner-sensitive trigger; the successful run used the object owner with
+  temporary role memberships confined to the verification transaction.
+- Both Uvicorn health endpoints returned HTTP 200 on the migrated database;
+  readiness returned 503 in tests before migration, after downgrade and
+  when connections were refused. Web tests: 46/46; Vite build passed.
+- Final review of `189e269`: reran 14/14 backend tests on local PostgreSQL
+  17.12, 46/46 Web tests, and the Vite production build. Web, catalog and
+  deployment files match `development@a0254cc`; `origin/main` remained at
+  `875f79d`. Reviewed the branch diff for credentials and private records:
+  no secrets, private records or data exports found. Stage 3.1 uses only
+  synthetic fixtures.
+- Still pending: actual PostgreSQL TLS, verified API session identity and
+  end-to-end access revocation with sync. Acceptance checks are listed in
+  [BACKEND_SETUP](docs/BACKEND_SETUP.md#проверки-для-следующих-этапов).
+  Next: review stage 3.1; await approval before starting another stage.
+
 ## 2026-12-22 — PostgreSQL architecture v1.0 accepted
 
 [PR #1](https://github.com/Tilekich/TiMed/pull/1) merged into `development`

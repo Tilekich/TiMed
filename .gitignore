@@ -8,3 +8,6 @@ dist/
 public/ocr/core/
 public/licenses/
 public/data/
+backend/.venv/
+__pycache__/
+.pytest_cache/
