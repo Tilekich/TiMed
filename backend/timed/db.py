@@ -28,7 +28,7 @@ _RUNTIME_ROLE_CHECK = """
        )
        AND NOT EXISTS (
            SELECT FROM pg_namespace
-           WHERE nspname IN ('app', 'sync', 'catalog', 'ingest') AND nspowner = r.oid
+           WHERE nspname IN ('app', 'sync', 'catalog', 'ingest', 'auth') AND nspowner = r.oid
        )
     FROM pg_roles r WHERE r.rolname = session_user
 """
@@ -86,11 +86,15 @@ class Database:
                 {"timeout": str(self.statement_timeout_ms)},
             )
             if actor_id is not None:
-                session.execute(
-                    text("SELECT app.bind_actor(CAST(:actor_id AS uuid))"),
-                    {"actor_id": actor_id},
-                )
+                self.bind_actor(session, actor_id)
             yield session
+
+    @staticmethod
+    def bind_actor(session: Session, actor_id: UUID) -> None:
+        session.execute(
+            text("SELECT app.bind_actor(CAST(:actor_id AS uuid))"),
+            {"actor_id": actor_id},
+        )
 
     def close(self) -> None:
         self.engine.dispose()

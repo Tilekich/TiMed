@@ -1,5 +1,36 @@
 # TiMed — progress
 
+## 2026-12-22 — stage 3.2, accounts and authentication
+
+PR #2 was conflict-free locally and on GitHub and merged into `development`
+at `b0d09f7`. Branch `feature/authentication` starts from that commit.
+Selected self-hosted Keycloak with OIDC, PKCE, server-side Web sessions and
+online token introspection. Revision `0002_authentication`, the auth module,
+realm template, tests and [setup](docs/AUTHENTICATION.md) implement login,
+registration, logout, profile and atomic personal workspace provisioning.
+
+- 21/21 backend tests on PostgreSQL 17.12, including local Keycloak 26.8.4
+  over verified HTTPS with synthetic accounts. Verified Web registration
+  and sign-in, native PKCE, tampered and expired tokens, rejection of refresh
+  tokens as credentials, local logout and provider-side revocation. PostgreSQL
+  tests covered repeated and concurrent registration, RLS, single-connection
+  reuse, account disablement and Alembic downgrade/reapply.
+- Initial HTTP-only provider tests failed on Keycloak's Secure cookies, and
+  the first HTTPS run exposed a missing `sub` mapper in the minimal realm.
+  Switched the local provider to verified TLS and added explicit subject,
+  audience and display-name mappers. Final dependency check passed.
+- Web tests: 46/46, Vite build passed. Frontend, catalog, PostgreSQL v1.0 DDL
+  and `main` are unchanged. Pending: PostgreSQL TLS, physical Android/iOS
+  clients and access revocation through future sync endpoints.
+- Final audit of PR #3: disabled broad Keycloak role scopes and service
+  accounts in the realm template, and made Web logout invalidate pending
+  login flows. Re-ran 22/22 backend tests, including live Keycloak over
+  verified HTTPS and PostgreSQL RLS/revocation, plus 46/46 Web tests and
+  Vite build. Gitleaks found no secrets in repository history. Local
+  merge-tree and GitHub showed no conflicts. The
+  [release gate](docs/DEVELOPMENT_ROADMAP.md#обязательные-проверки-перед-релизом)
+  tracks the required outstanding checks.
+
 ## 2026-12-22 — stage 3.1, backend foundation
 
 Base `development@a0254cc`, branch `feature/backend-foundation`. Added FastAPI,
