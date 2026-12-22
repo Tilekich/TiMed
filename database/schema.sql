@@ -1,6 +1,11 @@
 -- TiMed / PostgreSQL 17. Review draft for a new, empty database.
--- No deployment, application grants or source data. Run as a dedicated owner.
+-- Isolated installation: dedicated owner with CREATEROLE, fresh role names.
 BEGIN;
+CREATE ROLE timed_runtime NOLOGIN NOSUPERUSER NOBYPASSRLS;
+CREATE ROLE timed_privacy NOLOGIN NOSUPERUSER NOBYPASSRLS;
+CREATE ROLE timed_import NOLOGIN NOSUPERUSER NOBYPASSRLS;
+CREATE ROLE timed_review NOLOGIN NOSUPERUSER NOBYPASSRLS;
+CREATE ROLE timed_publish NOLOGIN NOSUPERUSER NOBYPASSRLS;
 CREATE SCHEMA ingest;
 CREATE SCHEMA catalog;
 CREATE SCHEMA app;
@@ -30,6 +35,8 @@ CREATE TABLE ingest.imports (
   source_version text,
   parser_version catalog.label NOT NULL,
   fetched_at timestamptz NOT NULL,
+  fresh_until timestamptz,
+  CHECK (fresh_until IS NULL OR (isfinite(fresh_until) AND fresh_until>fetched_at)),
   state text NOT NULL DEFAULT 'staging'
     CHECK (state IN ('staging','checked','published','failed','withdrawn')),
   counts jsonb NOT NULL DEFAULT '{}',
@@ -112,6 +119,7 @@ CREATE TABLE catalog.packages (
   presentation text,
   basis_record uuid NOT NULL REFERENCES ingest.records,
   supersedes uuid REFERENCES catalog.packages,
+  retired_at timestamptz,
   UNIQUE(product_id,id),
   CHECK (supersedes <> id),
   CHECK ((size_value IS NULL) = (size_unit IS NULL))
@@ -232,13 +240,15 @@ CREATE TABLE catalog.reviews (
   FOREIGN KEY(gtin, market, selected_claim) REFERENCES catalog.claims(gtin,market,id),
   UNIQUE(gtin, market, revision)
 );
-CREATE FUNCTION catalog.advance_case() RETURNS trigger LANGUAGE plpgsql AS $$
+CREATE FUNCTION catalog.advance_case() RETURNS trigger LANGUAGE plpgsql
+SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
 BEGIN
   UPDATE catalog.gtin_cases SET revision=revision+1, updated_at=clock_timestamp()
    WHERE gtin=NEW.gtin;
   RETURN NEW;
 END $$;
-CREATE FUNCTION catalog.check_review() RETURNS trigger LANGUAGE plpgsql AS $$
+CREATE FUNCTION catalog.check_review() RETURNS trigger LANGUAGE plpgsql
+SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
 BEGIN
   PERFORM 1 FROM catalog.gtin_cases WHERE gtin=NEW.gtin AND revision=NEW.revision FOR UPDATE;
   IF NOT FOUND THEN RAISE EXCEPTION 'stale case' USING ERRCODE='23514'; END IF;
@@ -260,11 +270,14 @@ CREATE VIEW catalog.reviewed_gtins AS
     OR EXISTS (SELECT FROM catalog.conflicts f WHERE f.gtin=c.gtin)) AS manual_only
  FROM catalog.reviews r JOIN catalog.gtin_cases g USING(gtin,revision)
  JOIN catalog.claims c ON c.id=r.selected_claim
+ JOIN catalog.packages active_package ON active_package.id=c.package_id
  JOIN catalog.package_sources ps ON (ps.package_id,ps.record_id)=(c.package_id,c.record_id)
  JOIN ingest.records x ON x.id=c.record_id
  JOIN ingest.imports i ON i.id=x.import_id
  JOIN ingest.sources s ON s.id=i.source_id
  WHERE r.decision='approve' AND i.state='published' AND s.distribution='permitted'
+   AND i.fetched_at<=statement_timestamp() AND i.fresh_until>statement_timestamp()
+   AND active_package.retired_at IS NULL
    AND ps.is_active IS TRUE
    AND EXISTS (
      SELECT FROM catalog.packages p
@@ -275,11 +288,55 @@ CREATE VIEW catalog.reviewed_gtins AS
        AND reg.is_active IS TRUE AND reg.valid_from<=CURRENT_DATE
        AND reg.valid_to>=CURRENT_DATE);
 
+-- A withdrawn snapshot and a retired package cannot be reactivated.
+CREATE FUNCTION catalog.guard_release() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF TG_TABLE_NAME='imports' THEN
+    IF NEW.state='published' AND (OLD.state<>'checked' OR NEW.fresh_until IS NULL) THEN
+      RAISE EXCEPTION 'checked snapshot and expiry required' USING ERRCODE='23514';
+    END IF;
+    IF OLD.state='withdrawn' OR
+       (OLD.state='published' AND (NEW.state<>'withdrawn' OR
+          (to_jsonb(NEW)-'state')<>(to_jsonb(OLD)-'state'))) THEN
+      RAISE EXCEPTION 'published snapshot is immutable' USING ERRCODE='23514';
+    END IF;
+  ELSIF OLD.retired_at IS NOT NULL OR NEW.retired_at IS NULL OR
+        (to_jsonb(NEW)-'retired_at')<>(to_jsonb(OLD)-'retired_at') THEN
+    RAISE EXCEPTION 'create a new package revision' USING ERRCODE='23514';
+  END IF;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER snapshot_state BEFORE UPDATE ON ingest.imports
+  FOR EACH ROW EXECUTE FUNCTION catalog.guard_release();
+CREATE TRIGGER retire_only BEFORE UPDATE ON catalog.packages
+  FOR EACH ROW EXECUTE FUNCTION catalog.guard_release();
+
+CREATE FUNCTION ingest.require_staging() RETURNS trigger LANGUAGE plpgsql
+SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+DECLARE snapshot uuid;
+BEGIN
+  IF TG_TABLE_NAME='records' THEN snapshot:=NEW.import_id;
+  ELSE SELECT import_id INTO snapshot FROM ingest.records WHERE id=NEW.record_id;
+  END IF;
+  PERFORM 1 FROM ingest.imports WHERE id=snapshot AND state='staging' FOR SHARE;
+  IF NOT FOUND THEN RAISE EXCEPTION 'snapshot sealed' USING ERRCODE='23514'; END IF;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER staging_input BEFORE INSERT ON ingest.records
+  FOR EACH ROW EXECUTE FUNCTION ingest.require_staging();
+CREATE TRIGGER staging_registration BEFORE INSERT ON catalog.registrations
+  FOR EACH ROW EXECUTE FUNCTION ingest.require_staging();
+CREATE TRIGGER staging_package BEFORE INSERT ON catalog.package_sources
+  FOR EACH ROW EXECUTE FUNCTION ingest.require_staging();
+
 CREATE TABLE app.accounts (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-  issuer catalog.label NOT NULL,
-  subject catalog.label NOT NULL,
+  issuer catalog.label,
+  subject catalog.label,
   disabled_at timestamptz,
+  erased_at timestamptz,
+  CHECK ((issuer IS NOT NULL AND subject IS NOT NULL AND erased_at IS NULL) OR
+         (issuer IS NULL AND subject IS NULL AND erased_at IS NOT NULL AND disabled_at IS NOT NULL)),
   UNIQUE(issuer,subject)
 );
 CREATE TABLE app.profiles (
@@ -292,6 +349,8 @@ CREATE TABLE app.households (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   name catalog.label NOT NULL,
   cursor bigint NOT NULL DEFAULT 0 CHECK(cursor>=0),
+  access_epoch bigint NOT NULL DEFAULT 1 CHECK(access_epoch>0),
+  personal_owner uuid UNIQUE REFERENCES app.accounts,
   archived_at timestamptz
 );
 CREATE TABLE app.members (
@@ -381,11 +440,22 @@ CREATE TABLE app.receipt_items (
   UNIQUE(receipt_id,line_no),
   UNIQUE(household_id,id)
 );
+-- Explicitly selected household item; GTIN and name do not imply equivalence.
+CREATE TABLE app.items (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  household_id uuid NOT NULL REFERENCES app.households,
+  display_name catalog.label NOT NULL,
+  unit text NOT NULL REFERENCES catalog.units,
+  version bigint NOT NULL DEFAULT 1,
+  deleted_at timestamptz,
+  UNIQUE(household_id,id,unit)
+);
 CREATE TABLE app.batches (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   household_id uuid NOT NULL,
   cabinet_id uuid NOT NULL,
   place_id uuid NOT NULL,
+  item_id uuid NOT NULL,
   package_id uuid REFERENCES catalog.packages,
   display_name catalog.label NOT NULL,
   local_barcode text,
@@ -401,6 +471,7 @@ CREATE TABLE app.batches (
   version bigint NOT NULL DEFAULT 1,
   deleted_at timestamptz,
   FOREIGN KEY(household_id,cabinet_id,place_id) REFERENCES app.places(household_id,cabinet_id,id),
+  FOREIGN KEY(household_id,item_id,unit) REFERENCES app.items(household_id,id,unit),
   FOREIGN KEY(household_id,expiry_confirmed_by) REFERENCES app.members,
   UNIQUE(household_id,id),
   UNIQUE(household_id,id,unit),
@@ -416,7 +487,8 @@ CREATE TABLE app.plans (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   household_id uuid NOT NULL,
   for_account uuid NOT NULL,
-  batch_id uuid NOT NULL,
+  item_id uuid NOT NULL,
+  visibility text NOT NULL DEFAULT 'private' CHECK(visibility IN ('private','family')),
   unit text NOT NULL,
   dose catalog.amount NOT NULL,
   starts_on date NOT NULL,
@@ -430,27 +502,25 @@ CREATE TABLE app.plans (
   CHECK(ends_on>=starts_on),
   CHECK(iso_weekdays IS NULL OR every_n_days=1),
   FOREIGN KEY(household_id,for_account) REFERENCES app.members,
-  FOREIGN KEY(household_id,batch_id,unit) REFERENCES app.batches(household_id,id,unit),
-  UNIQUE(household_id,id,batch_id)
+  FOREIGN KEY(household_id,item_id,unit) REFERENCES app.items(household_id,id,unit),
+  UNIQUE(household_id,id)
 );
 CREATE TABLE app.slots (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   household_id uuid NOT NULL,
   plan_id uuid NOT NULL,
-  batch_id uuid NOT NULL,
   local_time time NOT NULL CHECK(local_time < time '24:00'),
   remind_before_min int CHECK(remind_before_min>=0),
   version bigint NOT NULL DEFAULT 1,
   deleted_at timestamptz,
-  FOREIGN KEY(household_id,plan_id,batch_id) REFERENCES app.plans(household_id,id,batch_id),
-  UNIQUE(household_id,id,batch_id)
+  FOREIGN KEY(household_id,plan_id) REFERENCES app.plans(household_id,id),
+  UNIQUE(household_id,id)
 );
 CREATE UNIQUE INDEX active_slot ON app.slots(plan_id,local_time) WHERE deleted_at IS NULL;
 CREATE TABLE app.occurrences (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   household_id uuid NOT NULL,
   slot_id uuid NOT NULL,
-  batch_id uuid NOT NULL,
   local_day date NOT NULL,
   due_at timestamptz NOT NULL,
   state text NOT NULL DEFAULT 'pending' CHECK(state IN ('pending','taken','missed','cancelled')),
@@ -458,9 +528,9 @@ CREATE TABLE app.occurrences (
   version bigint NOT NULL DEFAULT 1,
   deleted_at timestamptz,
   CHECK((state='pending')=(marked_at IS NULL)),
-  FOREIGN KEY(household_id,slot_id,batch_id) REFERENCES app.slots(household_id,id,batch_id),
+  FOREIGN KEY(household_id,slot_id) REFERENCES app.slots(household_id,id),
   UNIQUE(slot_id,local_day),
-  UNIQUE(household_id,id,batch_id)
+  UNIQUE(household_id,id)
 );
 CREATE INDEX occurrence_due ON app.occurrences(household_id,due_at);
 CREATE TABLE app.movements (
@@ -478,12 +548,13 @@ CREATE TABLE app.movements (
   FOREIGN KEY(household_id,batch_id) REFERENCES app.batches(household_id,id),
   FOREIGN KEY(household_id,command_id) REFERENCES sync.commands(household_id,id),
   FOREIGN KEY(household_id,receipt_item_id) REFERENCES app.receipt_items(household_id,id),
-  FOREIGN KEY(household_id,occurrence_id,batch_id) REFERENCES app.occurrences(household_id,id,batch_id),
+  FOREIGN KEY(household_id,occurrence_id) REFERENCES app.occurrences(household_id,id)
+    ON DELETE SET NULL (occurrence_id),
   UNIQUE(household_id,batch_id,id),
   FOREIGN KEY(household_id,batch_id,reverses) REFERENCES app.movements(household_id,batch_id,id),
   UNIQUE(command_id,line_no),
   UNIQUE(reverses),
-  CHECK((kind='take')=(occurrence_id IS NOT NULL)),
+  CHECK(kind='take' OR occurrence_id IS NULL),
   CHECK((kind='reversal')=(reverses IS NOT NULL)),
   CHECK(receipt_item_id IS NULL OR kind='purchase'),
   CHECK(kind NOT IN ('purchase','opening') OR delta>0),
@@ -493,10 +564,29 @@ CREATE UNIQUE INDEX one_take ON app.movements(occurrence_id) WHERE kind='take';
 CREATE UNIQUE INDEX one_opening ON app.movements(batch_id) WHERE kind='opening';
 CREATE INDEX movement_history ON app.movements(household_id,batch_id,occurred_at);
 
-CREATE FUNCTION app.apply_delta() RETURNS trigger LANGUAGE plpgsql AS $$
+CREATE FUNCTION app.apply_delta() RETURNS trigger LANGUAGE plpgsql
+SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
 BEGIN
+  PERFORM 1 FROM sync.commands WHERE household_id=NEW.household_id AND id=NEW.command_id
+    AND status='pending' FOR UPDATE;
+  IF NOT FOUND THEN RAISE EXCEPTION 'command not pending' USING ERRCODE='23514'; END IF;
+  IF NEW.kind='take' AND NOT EXISTS (
+    SELECT FROM app.occurrences o JOIN app.slots s ON s.id=o.slot_id
+    JOIN app.plans p ON p.id=s.plan_id JOIN app.batches b ON b.id=NEW.batch_id
+    JOIN sync.commands c ON c.id=NEW.command_id
+    WHERE o.id=NEW.occurrence_id AND o.household_id=NEW.household_id
+      AND p.for_account=c.actor_id AND p.item_id=b.item_id AND p.unit=b.unit
+      AND p.dose=-NEW.delta AND o.deleted_at IS NULL AND s.deleted_at IS NULL
+      AND p.deleted_at IS NULL AND o.state='taken'
+  ) THEN RAISE EXCEPTION 'invalid intake allocation' USING ERRCODE='23514'; END IF;
+  IF NEW.kind='opening' AND EXISTS(
+     SELECT FROM app.movements m WHERE m.batch_id=NEW.batch_id AND m.id<>NEW.id
+  ) THEN RAISE EXCEPTION 'opening must be first' USING ERRCODE='23514'; END IF;
   IF NEW.kind='reversal' AND NOT EXISTS (
-    SELECT 1 FROM app.movements WHERE id=NEW.reverses AND delta=-NEW.delta AND kind<>'reversal'
+    SELECT FROM app.movements m JOIN sync.commands orig ON orig.id=m.command_id
+    JOIN sync.commands cur ON cur.id=NEW.command_id
+    WHERE m.id=NEW.reverses AND m.delta=-NEW.delta AND m.kind<>'reversal'
+      AND (m.kind<>'take' OR (m.occurrence_id IS NOT NULL AND orig.actor_id=cur.actor_id))
   ) THEN RAISE EXCEPTION 'invalid reversal' USING ERRCODE='23514'; END IF;
   UPDATE app.batches SET balance=balance+NEW.delta
     WHERE household_id=NEW.household_id AND id=NEW.batch_id AND deleted_at IS NULL;
@@ -510,6 +600,14 @@ CREATE TRIGGER apply_delta AFTER INSERT ON app.movements
 CREATE FUNCTION app.version_row() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
   IF TG_OP='UPDATE' THEN
+    IF current_user<>pg_get_userbyid((SELECT relowner FROM pg_catalog.pg_class WHERE oid=TG_RELID)) AND
+       current_setting('timed.expected',true) IS DISTINCT FROM
+         concat(pg_current_xact_id(),':',OLD.id,':',OLD.version) THEN
+      RAISE EXCEPTION 'expected version mismatch' USING ERRCODE='40001';
+    END IF;
+    IF OLD.deleted_at IS NOT NULL OR NEW.version<>OLD.version THEN
+      RAISE EXCEPTION 'deleted or forged version' USING ERRCODE='23514';
+    END IF;
     IF OLD.id<>NEW.id OR OLD.household_id<>NEW.household_id THEN
       RAISE EXCEPTION 'immutable identity' USING ERRCODE='23514';
     END IF;
@@ -518,7 +616,8 @@ BEGIN
   END IF;
   RETURN NEW;
 END $$;
-CREATE FUNCTION sync.record_change() RETURNS trigger LANGUAGE plpgsql AS $$
+CREATE FUNCTION sync.record_change() RETURNS trigger LANGUAGE plpgsql
+SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
 DECLARE seq bigint; v bigint := 1; action text := 'upsert';
 BEGIN
   IF TG_TABLE_NAME <> 'movements' THEN
@@ -531,11 +630,20 @@ BEGIN
   RETURN NEW;
 END $$;
 CREATE FUNCTION app.immutable_event() RETURNS trigger LANGUAGE plpgsql AS $$
-BEGIN RAISE EXCEPTION 'immutable history' USING ERRCODE='23514'; END $$;
+BEGIN
+  IF TG_TABLE_SCHEMA='app' AND current_user=pg_get_userbyid(
+      (SELECT relowner FROM pg_catalog.pg_class WHERE oid=TG_RELID))
+      AND current_setting('timed.purging',true)='yes' THEN
+    IF TG_OP='DELETE' THEN RETURN OLD; END IF;
+    IF TG_TABLE_NAME='movements' AND NEW.occurrence_id IS NULL AND
+       (to_jsonb(NEW)-'occurrence_id')=(to_jsonb(OLD)-'occurrence_id') THEN RETURN NEW; END IF;
+  END IF;
+  RAISE EXCEPTION 'immutable history' USING ERRCODE='23514';
+END $$;
 DO $$
 DECLARE t text;
 BEGIN
-  FOREACH t IN ARRAY ARRAY['cabinets','places','batches','plans','slots','occurrences',
+  FOREACH t IN ARRAY ARRAY['cabinets','places','items','batches','plans','slots','occurrences',
                             'receipts','receipt_items'] LOOP
     EXECUTE format('CREATE TRIGGER version_row BEFORE INSERT OR UPDATE ON app.%I
                     FOR EACH ROW EXECUTE FUNCTION app.version_row()', t);
@@ -544,7 +652,8 @@ BEGIN
     EXECUTE format('CREATE TRIGGER soft_delete_only BEFORE DELETE ON app.%I
                     FOR EACH ROW EXECUTE FUNCTION app.immutable_event()', t);
   END LOOP;
-  FOREACH t IN ARRAY ARRAY['app.movements','ingest.records','catalog.claims',
+  FOREACH t IN ARRAY ARRAY['app.movements','ingest.records','catalog.claims','catalog.products',
+       'catalog.package_sources','catalog.trade_names','catalog.composition','catalog.package_makers','catalog.registrations',
        'catalog.conflicts','catalog.conflict_claims','catalog.reviews'] LOOP
     EXECUTE format('CREATE TRIGGER append_only BEFORE UPDATE OR DELETE ON %s
                     FOR EACH ROW EXECUTE FUNCTION app.immutable_event()',t);
@@ -556,7 +665,10 @@ CREATE TRIGGER movement_change AFTER INSERT ON app.movements
 CREATE FUNCTION app.guard_batch() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
   IF (TG_OP='INSERT' AND NEW.balance<>0) OR
-     (TG_OP='UPDATE' AND NEW.balance<>OLD.balance AND pg_trigger_depth()=1) THEN
+     (TG_OP='UPDATE' AND (NEW.unit<>OLD.unit OR NEW.item_id<>OLD.item_id OR
+       NEW.package_id IS DISTINCT FROM OLD.package_id OR
+       (NEW.balance<>OLD.balance AND pg_trigger_depth()=1))) OR
+     (NEW.deleted_at IS NOT NULL AND NEW.balance<>0) THEN
     RAISE EXCEPTION 'use movements' USING ERRCODE='23514';
   END IF;
   RETURN NEW;
@@ -573,29 +685,72 @@ END $$;
 CREATE TRIGGER valid_zone BEFORE INSERT OR UPDATE OF zone ON app.plans
   FOR EACH ROW EXECUTE FUNCTION app.check_zone();
 
--- Transaction-local identity set by trusted server after authentication.
--- Role provisioning is outside this draft. Application role must not own tables.
+-- Trusted server only. A session-level setting from a prior transaction is ignored.
+CREATE FUNCTION app.bind_actor(a uuid) RETURNS void LANGUAGE plpgsql AS $$
+BEGIN
+  IF current_setting('timed.xid',true)=pg_current_xact_id()::text THEN
+    RAISE EXCEPTION 'already bound' USING ERRCODE='42501';
+  END IF;
+  PERFORM set_config('timed.actor',a::text,true);
+  PERFORM set_config('timed.xid',pg_current_xact_id()::text,true);
+END $$;
 CREATE FUNCTION app.actor() RETURNS uuid LANGUAGE sql STABLE AS $$
-  SELECT nullif(current_setting('timed.actor',true),'')::uuid
+  SELECT CASE WHEN current_setting('timed.xid',true)=pg_current_xact_id_if_assigned()::text
+    THEN nullif(current_setting('timed.actor',true),'')::uuid END
 $$;
+CREATE FUNCTION sync.expect_version(entity uuid, version bigint) RETURNS void
+LANGUAGE plpgsql AS $$
+BEGIN
+  PERFORM set_config('timed.expected',concat(pg_current_xact_id(),':',entity,':',version),true);
+END
+$$;
+CREATE FUNCTION app.expect_stock() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE v bigint;
+BEGIN
+  IF current_user<>pg_get_userbyid((SELECT relowner FROM pg_catalog.pg_class WHERE oid=TG_RELID)) THEN
+    SELECT version INTO v FROM app.batches WHERE id=NEW.batch_id AND
+      household_id=NEW.household_id AND deleted_at IS NULL FOR UPDATE;
+    IF NOT FOUND OR current_setting('timed.expected',true) IS DISTINCT FROM
+       concat(pg_current_xact_id(),':',NEW.batch_id,':',v) THEN
+      RAISE EXCEPTION 'stale stock' USING ERRCODE='40001';
+    END IF;
+  END IF;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER expected_stock BEFORE INSERT ON app.movements
+  FOR EACH ROW EXECUTE FUNCTION app.expect_stock();
 ALTER TABLE app.accounts ENABLE ROW LEVEL SECURITY;
-CREATE POLICY self_read ON app.accounts FOR SELECT USING(id=app.actor());
+CREATE POLICY self_read ON app.accounts FOR SELECT USING(id=app.actor() AND disabled_at IS NULL);
 ALTER TABLE app.profiles ENABLE ROW LEVEL SECURITY;
-CREATE POLICY self_profile ON app.profiles USING(account_id=app.actor());
+CREATE POLICY self_profile ON app.profiles USING(account_id=app.actor()
+  AND EXISTS(SELECT FROM app.accounts WHERE id=app.actor()));
 ALTER TABLE app.members ENABLE ROW LEVEL SECURITY;
-CREATE POLICY own_membership ON app.members FOR SELECT USING(account_id=app.actor());
-CREATE FUNCTION app.allowed(h uuid, writing boolean) RETURNS boolean LANGUAGE sql STABLE AS $$
+CREATE POLICY own_membership ON app.members FOR SELECT USING(account_id=app.actor()
+  AND revoked_at IS NULL AND EXISTS(SELECT FROM app.accounts WHERE id=app.actor()));
+CREATE FUNCTION app.allowed(h uuid, writing boolean) RETURNS boolean LANGUAGE sql STABLE
+SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
   SELECT EXISTS(SELECT FROM app.members m JOIN app.accounts a ON a.id=m.account_id
+    JOIN app.households g ON g.id=m.household_id
     WHERE m.household_id=h AND m.account_id=app.actor() AND m.revoked_at IS NULL
+    AND g.archived_at IS NULL AND (g.personal_owner IS NULL OR g.personal_owner=m.account_id)
     AND a.disabled_at IS NULL AND (NOT writing OR m.role IN ('owner','editor')))
 $$;
 ALTER TABLE app.households ENABLE ROW LEVEL SECURITY;
 CREATE POLICY group_read ON app.households FOR SELECT USING(app.allowed(id,false));
-CREATE POLICY group_cursor ON app.households FOR UPDATE USING(app.allowed(id,true));
+-- Lock the ACL boundary before writing. Membership/visibility changes also lock
+-- this row via sync.bump_access. Call in READ COMMITTED before the command.
+CREATE FUNCTION app.lock_group(h uuid) RETURNS void LANGUAGE plpgsql
+SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+BEGIN
+  PERFORM 1 FROM app.households WHERE id=h FOR UPDATE;
+  IF NOT FOUND OR NOT app.allowed(h,true) THEN
+    RAISE EXCEPTION 'access denied' USING ERRCODE='42501';
+  END IF;
+END $$;
 DO $$
 DECLARE t text;
 BEGIN
-  FOREACH t IN ARRAY ARRAY['app.cabinets','app.places','app.batches','app.plans','app.slots',
+  FOREACH t IN ARRAY ARRAY['app.cabinets','app.places','app.items','app.batches','app.plans','app.slots',
       'app.occurrences','app.receipts','app.receipt_items','app.movements',
       'sync.commands','sync.changes'] LOOP
     EXECUTE format('ALTER TABLE %s ENABLE ROW LEVEL SECURITY',t);
@@ -613,4 +768,167 @@ CREATE POLICY conflict_write ON sync.conflicts FOR ALL USING (
     AND app.allowed(c.household_id,true))
 );
 CREATE POLICY own_command ON sync.commands AS RESTRICTIVE FOR ALL USING(actor_id=app.actor());
+CREATE POLICY pending_only ON sync.commands AS RESTRICTIVE FOR INSERT WITH CHECK(status='pending');
+
+-- The subject alone can edit a plan; sharing never delegates write permission.
+CREATE POLICY plan_scope ON app.plans AS RESTRICTIVE FOR ALL
+  USING(for_account=app.actor() OR visibility='family') WITH CHECK(for_account=app.actor());
+CREATE POLICY plan_owner ON app.plans AS RESTRICTIVE FOR UPDATE USING(for_account=app.actor());
+CREATE POLICY slot_scope ON app.slots AS RESTRICTIVE FOR ALL
+  USING(EXISTS(SELECT FROM app.plans p WHERE p.id=plan_id))
+  WITH CHECK(EXISTS(SELECT FROM app.plans p WHERE p.id=plan_id AND p.for_account=app.actor()));
+CREATE POLICY slot_owner ON app.slots AS RESTRICTIVE FOR UPDATE
+  USING(EXISTS(SELECT FROM app.plans p WHERE p.id=plan_id AND p.for_account=app.actor()));
+CREATE POLICY event_scope ON app.occurrences AS RESTRICTIVE FOR ALL
+  USING(EXISTS(SELECT FROM app.slots s WHERE s.id=slot_id))
+  WITH CHECK(EXISTS(SELECT FROM app.slots s JOIN app.plans p ON p.id=s.plan_id
+                    WHERE s.id=slot_id AND p.for_account=app.actor()));
+CREATE POLICY event_owner ON app.occurrences AS RESTRICTIVE FOR UPDATE
+  USING(EXISTS(SELECT FROM app.slots s JOIN app.plans p ON p.id=s.plan_id
+               WHERE s.id=slot_id AND p.for_account=app.actor()));
+CREATE POLICY movement_scope ON app.movements AS RESTRICTIVE FOR ALL
+  USING(kind NOT IN ('take','reversal') OR EXISTS(
+    SELECT FROM sync.commands c WHERE c.id=command_id AND c.actor_id=app.actor()))
+  WITH CHECK(EXISTS(SELECT FROM sync.commands c WHERE c.id=command_id
+                    AND c.actor_id=app.actor() AND c.status='pending'));
+CREATE POLICY change_scope ON sync.changes AS RESTRICTIVE FOR SELECT USING (
+  CASE entity
+    WHEN 'plans' THEN EXISTS(SELECT FROM app.plans p WHERE p.id=entity_id)
+    WHEN 'slots' THEN EXISTS(SELECT FROM app.slots s WHERE s.id=entity_id)
+    WHEN 'occurrences' THEN EXISTS(SELECT FROM app.occurrences o WHERE o.id=entity_id)
+    WHEN 'movements' THEN EXISTS(SELECT FROM app.movements m WHERE m.id=entity_id)
+    ELSE entity IN ('cabinets','places','items','batches','receipts','receipt_items')
+  END
+);
+
+CREATE FUNCTION sync.bump_access() RETURNS trigger LANGUAGE plpgsql
+SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+BEGIN
+  UPDATE app.households SET access_epoch=access_epoch+1 WHERE id=NEW.household_id;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER plan_privacy AFTER UPDATE OF visibility ON app.plans
+  FOR EACH ROW WHEN (OLD.visibility<>NEW.visibility) EXECUTE FUNCTION sync.bump_access();
+CREATE TRIGGER membership_change AFTER INSERT OR UPDATE ON app.members
+  FOR EACH ROW EXECUTE FUNCTION sync.bump_access();
+
+CREATE FUNCTION app.check_intake() RETURNS trigger LANGUAGE plpgsql
+SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+DECLARE target uuid; actual text; debited boolean;
+BEGIN
+  IF TG_TABLE_NAME='occurrences' THEN target:=NEW.id;
+  ELSIF NEW.kind='take' THEN target:=NEW.occurrence_id;
+  ELSIF NEW.kind='reversal' THEN
+    SELECT occurrence_id INTO target FROM app.movements WHERE id=NEW.reverses;
+  ELSE RETURN NULL; END IF;
+  SELECT state INTO actual FROM app.occurrences WHERE id=target FOR UPDATE;
+  IF NOT FOUND THEN RETURN NULL; END IF;
+  SELECT EXISTS(SELECT FROM app.movements m WHERE m.occurrence_id=target
+    AND NOT EXISTS(SELECT FROM app.movements r WHERE r.reverses=m.id)) INTO debited;
+  IF (actual='taken')<>debited THEN
+    RAISE EXCEPTION 'intake and ledger disagree' USING ERRCODE='23514';
+  END IF;
+  RETURN NULL;
+END $$;
+CREATE CONSTRAINT TRIGGER check_intake AFTER INSERT OR UPDATE ON app.occurrences
+  DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION app.check_intake();
+CREATE CONSTRAINT TRIGGER check_debit AFTER INSERT ON app.movements
+  DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION app.check_intake();
+
+CREATE FUNCTION sync.command_guard() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF OLD.status<>'pending' OR NEW.status='pending' OR
+     (to_jsonb(OLD)-'status')<>(to_jsonb(NEW)-'status') THEN
+    RAISE EXCEPTION 'immutable command' USING ERRCODE='23514';
+  END IF;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER terminal_command BEFORE UPDATE ON sync.commands
+  FOR EACH ROW EXECUTE FUNCTION sync.command_guard();
+CREATE FUNCTION sync.check_outcome() RETURNS trigger LANGUAGE plpgsql
+SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+BEGIN
+  IF EXISTS(SELECT FROM app.movements m JOIN sync.commands c ON c.id=m.command_id
+            WHERE m.command_id=NEW.command_id AND c.status<>'applied') THEN
+    RAISE EXCEPTION 'movement requires applied command' USING ERRCODE='23514';
+  END IF;
+  RETURN NULL;
+END $$;
+CREATE CONSTRAINT TRIGGER movement_outcome AFTER INSERT ON app.movements
+  DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION sync.check_outcome();
+
+-- Only the privacy service may call this routine. A shared ledger retains
+-- a disabled, unlinked actor tombstone. Personal workspaces are purged.
+CREATE FUNCTION app.erase_account(target uuid) RETURNS void LANGUAGE plpgsql
+SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+DECLARE own uuid;
+BEGIN
+  PERFORM 1 FROM app.accounts WHERE id=target AND erased_at IS NULL FOR UPDATE;
+  IF NOT FOUND THEN RETURN; END IF;
+  PERFORM 1 FROM app.households g JOIN app.members m ON g.id=m.household_id
+    WHERE m.account_id=target ORDER BY g.id FOR UPDATE OF g;
+  SELECT id INTO own FROM app.households WHERE personal_owner=target FOR UPDATE;
+  IF EXISTS(SELECT FROM app.members m WHERE m.account_id=target AND m.role='owner'
+    AND m.revoked_at IS NULL AND m.household_id IS DISTINCT FROM own
+    AND NOT EXISTS(SELECT FROM app.members n WHERE n.household_id=m.household_id
+      AND n.role='owner' AND n.account_id<>target AND n.revoked_at IS NULL)) THEN
+    RAISE EXCEPTION 'transfer group ownership first' USING ERRCODE='23514';
+  END IF;
+  PERFORM set_config('timed.purging','yes',true);
+  UPDATE app.accounts SET disabled_at=now(),erased_at=now(),issuer=NULL,subject=NULL WHERE id=target;
+  DELETE FROM app.profiles WHERE account_id=target;
+  UPDATE app.members SET revoked_at=now() WHERE account_id=target;
+  DELETE FROM sync.conflicts WHERE command_id IN
+    (SELECT id FROM sync.commands WHERE actor_id=target OR household_id=own);
+  DELETE FROM app.movements WHERE household_id=own;
+  DELETE FROM app.occurrences WHERE household_id=own OR slot_id IN
+    (SELECT s.id FROM app.slots s JOIN app.plans p ON p.id=s.plan_id WHERE p.for_account=target);
+  DELETE FROM app.slots WHERE household_id=own OR plan_id IN
+    (SELECT id FROM app.plans WHERE for_account=target);
+  DELETE FROM app.plans WHERE for_account=target OR household_id=own;
+  DELETE FROM sync.changes WHERE household_id=own;
+  DELETE FROM sync.commands WHERE household_id=own;
+  DELETE FROM app.receipt_items WHERE household_id=own;
+  DELETE FROM app.receipts WHERE household_id=own;
+  DELETE FROM app.batches WHERE household_id=own;
+  DELETE FROM app.items WHERE household_id=own;
+  DELETE FROM app.places WHERE household_id=own;
+  DELETE FROM app.cabinets WHERE household_id=own;
+  DELETE FROM app.members WHERE household_id=own;
+  DELETE FROM app.households WHERE id=own;
+  PERFORM set_config('timed.purging','no',true);
+END $$;
+
+REVOKE ALL ON ALL FUNCTIONS IN SCHEMA app,sync,catalog,ingest FROM PUBLIC;
+GRANT USAGE ON SCHEMA app,sync,catalog TO timed_runtime;
+GRANT EXECUTE ON FUNCTION app.bind_actor(uuid),app.actor(),app.allowed(uuid,boolean) TO timed_runtime;
+GRANT EXECUTE ON FUNCTION app.lock_group(uuid) TO timed_runtime;
+GRANT EXECUTE ON FUNCTION sync.expect_version(uuid,bigint) TO timed_runtime;
+GRANT SELECT ON ALL TABLES IN SCHEMA app,sync TO timed_runtime;
+GRANT SELECT ON catalog.units,catalog.reviewed_gtins TO timed_runtime;
+GRANT INSERT ON app.items,app.cabinets,app.places,app.batches,app.plans,app.slots,
+  app.occurrences,app.receipts,app.receipt_items,app.movements,sync.commands,sync.conflicts TO timed_runtime;
+GRANT UPDATE(visibility,ends_on,deleted_at) ON app.plans TO timed_runtime;
+GRANT UPDATE(remind_before_min,deleted_at) ON app.slots TO timed_runtime;
+GRANT UPDATE(state,marked_at) ON app.occurrences TO timed_runtime;
+GRANT UPDATE(display_name,place_id,expires_on,expiry_precision,expiry_origin,
+  expiry_confirmed_by,expiry_confirmed_at,deleted_at) ON app.batches TO timed_runtime;
+GRANT UPDATE(status) ON sync.commands TO timed_runtime;
+GRANT USAGE ON SCHEMA app TO timed_privacy;
+GRANT EXECUTE ON FUNCTION app.erase_account(uuid) TO timed_privacy;
+GRANT USAGE ON SCHEMA ingest,catalog TO timed_import,timed_review;
+GRANT INSERT(source_id,file_sha256,upstream_sha256,published_on,source_version,parser_version,fetched_at)
+  ON ingest.imports TO timed_import;
+GRANT SELECT ON ALL TABLES IN SCHEMA ingest,catalog TO timed_import,timed_review;
+GRANT INSERT ON ingest.records,ingest.staging,catalog.claims,
+  catalog.conflicts,catalog.conflict_claims,catalog.packages,catalog.package_sources,
+  catalog.products,catalog.trade_names,catalog.composition,catalog.registrations,
+  catalog.package_makers TO timed_import;
+GRANT INSERT(gtin) ON catalog.gtin_cases TO timed_import;
+GRANT EXECUTE ON FUNCTION catalog.valid_gtin14(text) TO timed_import;
+GRANT INSERT ON catalog.reviews TO timed_review;
+GRANT USAGE ON SCHEMA ingest,catalog TO timed_publish;
+GRANT SELECT ON ingest.imports,ingest.sources,catalog.packages,catalog.reviewed_gtins TO timed_publish;
+GRANT UPDATE(state,fresh_until) ON ingest.imports TO timed_publish;
+GRANT UPDATE(retired_at) ON catalog.packages TO timed_publish;
 COMMIT;

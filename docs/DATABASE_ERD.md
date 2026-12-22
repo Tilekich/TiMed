@@ -120,7 +120,16 @@ erDiagram
     members o|..o{ batches : confirms_expiry
     units ||..o{ batches : stock_unit
     members ||--o{ plans : subject
-    batches ||--o{ plans : supplied_from
+    households ||--o{ items : defines
+    units ||--o{ items : counted_in
+    items ||--o{ plans : scheduled
+    items ||--o{ batches : stocked
+    plans {
+        uuid id PK
+        uuid item_id FK
+        uuid for_account FK
+        text visibility
+    }
     plans ||--o{ slots : times
     slots ||--o{ occurrences : scheduled
     occurrences o|..o| movements : debit
@@ -134,6 +143,7 @@ erDiagram
         uuid id PK
         uuid household_id FK
         uuid place_id FK
+        uuid item_id FK
         uuid package_id FK
         date expires_on
         text expiry_precision
@@ -143,6 +153,7 @@ erDiagram
     movements {
         uuid id PK
         uuid batch_id FK
+        uuid occurrence_id FK
         uuid command_id FK
         numeric delta
         uuid reverses FK

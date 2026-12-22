@@ -1,5 +1,20 @@
 # TiMed — progress
 
+## 2026-12-22 — PR #1 architecture review
+
+Base `24c2dd2`, `feature/database-design`. Revised `database/schema.sql` and
+`database/verify.sql`: stable items across refills, private plans, account
+erasure, scoped roles, transaction identity, release expiry and ledger checks.
+PostgreSQL 17.12: 37 tables, SQL assertions, concurrent stock/receipt/cursor
+checks, role isolation and connection reuse passed. Fixed the risk of appending
+registration evidence to sealed snapshots. Concurrent membership revocation
+blocked a waiting runtime writer. Replayed 88,537 inputs with rollback, no new
+GTIN claims on retry. Web tests 46/46 and Vite build passed. Updated design,
+ERD, migration, GTIN policy, backend contract and roadmap. Shared ledger
+references remain pseudonymous; stock changes can reveal usage indirectly.
+Next: review PR #1 for retention policy and pool integration before any
+implementation. No merge, production migration or application changes.
+
 ## 2026-12-22 — stage 2.1, pre-publication checks
 
 Base `f536d25`, branch `feature/database-design`. Re-ran synthetic verification
