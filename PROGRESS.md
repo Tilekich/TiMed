@@ -1,5 +1,11 @@
 # TiMed — progress
 
+## 2026-12-22 — development handoff
+
+Base: `aa036a4`. Added `HANDOFF.md` and `.env.example` for a clean checkout.
+Windows, Node 22.16: 46 tests passed, Vite production build passed.
+Physical phone checks remain pending; follow `docs/PHONE_TEST_CHECKLIST.md`.
+
 ## Goal and constraints
 Build a frontend-only Vanilla JS/Vite MVP from `TiMed_original.html`, preserving the design and existing local data. No backend, invented medical data, or unverified claims of device testing. The complete assignment is in `docs/IMPLEMENTATION.md`.
 
