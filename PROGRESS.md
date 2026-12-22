@@ -1,5 +1,29 @@
 # TiMed — progress
 
+## 2026-12-22 — stage 4.2, catalog API
+
+PR #5 was conflict-free and merged at `42d39b1` after 17 PostgreSQL
+normalization/staging/restore tests, 46 Web tests, Vite and a clean
+Gitleaks scan. `feature/catalog-api` introduces a separate catalog
+reader, market-scoped search/detail functions and a conservative GTIN
+lookup. Migration `0005_catalog_api` grants only public-projection
+functions to a dedicated read-only login, seals published evidence and
+keeps restricted sources indistinguishable from unknown codes.
+
+- 45/45 backend tests on PostgreSQL 17.12 and Keycloak, including the
+  original `database/verify.sql` separately with rollback. Verified
+  publish/license/freshness/registration/retirement gates, global
+  review invalidation, provenance restrictions, cursor pagination and
+  direct database denials. No regional data was loaded or published.
+- Initial synthetic search timed out with 30,000 products. Added the
+  package/market claim index and a bounded admission check per candidate.
+  PostgreSQL plans used prefix indexes and indexed GTIN. Local API p95:
+  100 ms by name, 21 ms by substance, 75 ms for the broad title search,
+  22 ms for exact GTIN. See [catalog API](docs/CATALOG_API.md).
+- 46/46 Web tests, Vite build and dependency check passed. Frontend and
+  `main` are unchanged. Next: review the stage 4.2 PR; clearance and
+  publication of real catalog releases remain separate.
+
 ## 2026-12-22 — stage 4.1, closed catalog normalization
 
 PR #4 was conflict-free and merged at `1721b8e` after 14 PostgreSQL

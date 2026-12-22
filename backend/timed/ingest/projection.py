@@ -36,7 +36,7 @@ def comparison_text(value: object) -> str | None:
     return " ".join(unicodedata.normalize("NFKC", normalized).casefold().split())
 
 
-def parse_gtin(value: object) -> tuple[str | None, str | None, str | None]:
+def parse_gtin(value: object, *, allow_ean8: bool = False) -> tuple[str | None, str | None, str | None]:
     """Return reported digits, canonical key, and a machine-readable issue."""
     if value is None or (isinstance(value, str) and not value.strip()):
         return None, None, "missing_gtin"
@@ -47,7 +47,7 @@ def parse_gtin(value: object) -> tuple[str | None, str | None, str | None]:
         return None, None, "invalid_gtin_format"
     if sum(int(digit) * (3 if i % 2 else 1) for i, digit in enumerate(reversed(digits))) % 10:
         return digits, None, "invalid_gtin_check_digit"
-    if len(digits) == 8:
+    if len(digits) == 8 and not allow_ean8:
         return digits, None, "unknown_eight_digit_symbology"
     return digits, digits.zfill(14), None
 
