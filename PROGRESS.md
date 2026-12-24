@@ -1,5 +1,23 @@
 # TiMed - progress
 
+## 2026-12-24 - stage 4 complete on development
+
+- [PR #7](https://github.com/Tilekich/TiMed/pull/7) was merged into
+  `development` at `9fd2932b3261266fe17982b6ff3a03d4d98f894b` from the
+  approved head `7cbd26f`. GitHub reported no merge conflicts, no required
+  checks configured for the target, and successful Vercel preview checks.
+- Stage 4 is complete in `development`: closed normalization (4.1), the
+  release-scoped catalog API (4.2), and the transactional inventory API
+  (4.3). Alembic head is `0006_inventory_api`. Final reviewed code passed
+  56/56 backend tests with PostgreSQL 17.12 and Keycloak, 46/46 Web tests,
+  Vite build, schema verification with rollback, and migration rollback and
+  re-apply. No real catalog was published.
+- This closeout changes only `PROGRESS.md` and `HANDOFF.md`. Stage 5 is
+  awaiting a separate implementation request. Start with the Web adapter
+  contract and opt-in legacy import design; settle the private archive format
+  before transferring history. See the [roadmap](docs/DEVELOPMENT_ROADMAP.md)
+  and [localStorage migration plan](docs/DATA_MIGRATION_PLAN.md).
+
 ## 2026-12-24 - stage 4.3 final review
 
 - Reviewed [PR #7](https://github.com/Tilekich/TiMed/pull/7) at `90f5ca0`
