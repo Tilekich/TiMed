@@ -1,5 +1,38 @@
 # TiMed - progress
 
+## 2026-12-24 - stage 5.4, R-02 (H-03)
+
+- Starting HEAD `fe583e1d1485dc4853bef5d9b49cda62c68d688a` on
+  `feature/legacy-cutover`. The independent FAIL on that HEAD is saved
+  in `docs/LEGACY_CUTOVER_REVIEW.md`; six findings, including M-02, stayed closed.
+- `js/web-inventory-ui.js` uses the captured workspace signal for the
+  dispatched activation and follow-up account check. Replacement of the
+  workspace cancels those requests; closing or reopening the sheet and
+  changing its inputs only cancel sheet work. The original POST outcome
+  still reaches the fence; marker classification and storage code are unchanged.
+- `js/app.js` and `css/main.css` hide the private view and sheet throughout
+  verification. The view returns only after confirming the same account
+  in the same workspace. Request failure, timeout, or account mismatch
+  clears the view without settling pending server operations.
+- `tests/legacy-cutover.test.js` covers cancellation before the POST reply
+  and during verification, a reopened sheet, a network failure, a late
+  verification after replacing the workspace for the same account, and
+  restoration after confirmation. Four cancellation cases failed before
+  the lifecycle fix. Web **86/86**, both Vite builds, and Chrome viewport
+  **36/36** (no JS errors) passed.
+- Backend unchanged; the prior full **86/86** and independent targeted
+  **38/38** were not repeated. A fresh disposable database was migrated
+  to `0008` for Chrome HTTPS with PostgreSQL and Keycloak.
+- Chrome HTTPS passed **11/11** targeted cases: concealed views while
+  waiting, account change, changes to consent/profile/source, close and
+  reopen, network failure and timeout, workspace replacement, confirmed
+  same account, and retry after losing a committed response. Revocation,
+  replay, relogin, and source-key preservation also passed in the existing
+  browser scenarios. Gitleaks staged scan and `git diff --check` passed.
+- Next: independent H-03 re-review in
+  [Draft PR #11](https://github.com/Tilekich/TiMed/pull/11). No merge,
+  production rollout or stage 6 work.
+
 ## 2026-12-24 - stage 5.4, R-01 (H-03 and M-02)
 
 - Starting HEAD `e65e0a191d63cf860631fac10076389f98ff932b` on

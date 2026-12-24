@@ -166,7 +166,7 @@ test('migration authorization failure clears the displayed server workspace', as
       verifyProfile: async () => { if (revoked) throw new ApiError(401, 'unavailable'); }
     },
     store: { getItem: () => 'server', setItem() {} },
-    ui: { show: () => { displayed = true; }, clear: () => { displayed = false; }, inert() {}, icon: () => '' }
+    ui: { show: () => { displayed = true; }, clear: () => { displayed = false; }, hidePrivate() {}, inert() {}, icon: () => '' }
   });
   await web.refreshCutover();
   assert.ok(displayed);
@@ -191,12 +191,20 @@ test('activation responses are reconciled against the current workspace and atte
     personal_household_id: '22222222-2222-4222-8222-222222222222', display_name: 'Synthetic A' };
   const bob = { ...alice, id: '33333333-3333-4333-8333-333333333333', display_name: 'Synthetic B' };
 
-  for (const { name, status = 404, detail = 'personal_cabinet_not_found', retry, late, keep } of [
+  for (const { name, status = 404, detail = 'personal_cabinet_not_found', retry, late, keep, duringVerification,
+    verificationFails, cancelBeforeReply, sameAccount } of [
     { name: 'account changes after both preflight checks', keep: false },
     { name: 'a refusal on retry cannot disprove a lost commit', retry: true, keep: true },
     { name: 'a generic 404 does not establish the outcome', detail: 'Not Found', keep: true },
     { name: 'session revoked just before POST', status: 401, detail: 'Authentication required', keep: false },
-    { name: 'a late response cannot clear the newer workspace', late: true, keep: true }
+    { name: 'a late POST response cannot clear the newer workspace', late: true, keep: true },
+    { name: 'changing consent does not cancel account verification', duringVerification: 'consent' },
+    { name: 'closing the sheet does not cancel account verification', duringVerification: 'close' },
+    { name: 'reopening the sheet does not cancel account verification', duringVerification: 'reopen' },
+    { name: 'closing before the POST reply still verifies the account', cancelBeforeReply: true },
+    { name: 'a network failure during verification closes the private workspace', verificationFails: true },
+    { name: 'the private view returns only after confirming the same account', duringVerification: 'confirm', sameAccount: true },
+    { name: 'late verification cannot clear a replaced workspace for the same account', duringVerification: 'refresh' }
   ]) {
     await t.test(name, async () => {
       const fixture = browserFixture();
@@ -208,19 +216,34 @@ test('activation responses are reconciled against the current workspace and atte
       let current = alice;
       let displayed;
       let sheet;
+      let privateHidden = false;
       let controller;
       let reads = [];
       let requestCount = 0;
       let received;
       let reply;
+      let verificationStarted;
+      let continueVerification;
+      let verificationSignal;
       const arrived = new Promise((resolve) => { received = resolve; });
       const response = new Promise((resolve) => { reply = resolve; });
+      const verifying = new Promise((resolve) => { verificationStarted = resolve; });
+      const verifyResponse = new Promise((resolve) => { continueVerification = resolve; });
       const api = createServerAdapter({
         store: { get: async () => pendingCommand, settle: () => assert.fail('must preserve pending commands') },
-        async fetcher(path, { method }) {
+        async fetcher(path, { method, signal }) {
           if (path === '/v1/me') {
-            reads.push(current?.display_name);
-            return current ? Response.json(current) : Response.json({}, { status: 401 });
+            const profile = current;
+            reads.push(profile?.display_name);
+            if (reads.length === 3) {
+              if (duringVerification || verificationFails) {
+                verificationSignal = signal;
+                verificationStarted();
+                await verifyResponse;
+                if (verificationFails) throw new Error('verification unavailable');
+              }
+            }
+            return profile ? Response.json(profile) : Response.json({}, { status: 401 });
           }
           if (path.endsWith('/legacy-cutover') && method === 'POST') {
             requestCount += 1;
@@ -228,10 +251,10 @@ test('activation responses are reconciled against the current workspace and atte
             assert.equal(fence.browser(destination), browserId);
             if (retry && requestCount === 1) throw new Error('response lost');
             // The session changes after the last successful /v1/me, when POST is dispatched.
-            current = status === 401 ? null : bob;
+            current = status === 401 ? null : sameAccount ? alice : bob;
             pendingCommand = pending;
             received();
-            return late ? response : Response.json({ detail }, { status });
+            return late || cancelBeforeReply ? response : Response.json({ detail }, { status });
           }
           if (path.endsWith('/legacy-cutover')) return Response.json({ state: 'required' });
           if (path.endsWith('/inventory-units')) return Response.json([]);
@@ -244,6 +267,7 @@ test('activation responses are reconciled against the current workspace and atte
         ui: {
           show: () => { displayed = web.user.name; },
           clear: () => { displayed = sheet = undefined; controller?.abort(); },
+          hidePrivate: (hidden) => { privateHidden = hidden; },
           inert() {}, icon: () => ''
         }
       });
@@ -265,6 +289,31 @@ test('activation responses are reconciled against the current workspace and atte
       assert.equal(displayed, alice.display_name);
       if (retry) await assert.rejects(activate(), { status: 0, uncertain: true });
       const activationResult = activate();
+      if (cancelBeforeReply) {
+        await arrived;
+        sheet = undefined;
+        controller.abort();
+        reply(Response.json({ detail }, { status }));
+      }
+      if (duringVerification || verificationFails) {
+        await verifying;
+        assert.equal(privateHidden, true);
+        assert.equal(web.mode, 'checking');
+        if (duringVerification === 'refresh') {
+          current = alice;
+          await web.refreshCutover();
+        } else if (['consent', 'close', 'reopen'].includes(duringVerification)) {
+          controller.abort();
+          if (duringVerification === 'close') sheet = undefined;
+          if (duringVerification === 'reopen') {
+            controller = new AbortController();
+            sheet = { report: 'Reopened A report' };
+          }
+        }
+        const aborted = verificationSignal.aborted;
+        continueVerification();
+        assert.equal(aborted, duringVerification === 'refresh');
+      }
       if (late) {
         await arrived;
         await web.refreshCutover();
@@ -272,16 +321,21 @@ test('activation responses are reconciled against the current workspace and atte
         await assert.rejects(activationResult, { status: 0, uncertain: true });
         assert.equal(displayed, bob.display_name);
         assert.equal(web.mode, 'server');
+      } else if (duringVerification === 'refresh' || sameAccount) {
+        await assert.rejects(activationResult, { status, reason: detail });
+        assert.equal(displayed, alice.display_name);
+        assert.equal(web.mode, 'server');
       } else {
         await assert.rejects(activationResult, { status, reason: detail });
         assert.deepEqual(reads, status === 401
           ? [alice.display_name, alice.display_name] : [alice.display_name, alice.display_name, bob.display_name]);
         assert.equal(displayed, undefined);
         assert.equal(web.user, null);
-        assert.equal(web.mode, 'entry');
+        assert.equal(web.mode, verificationFails ? 'blocked' : 'entry');
       }
-      assert.equal(controller.signal.aborted, true);
-      assert.equal(sheet, undefined);
+      assert.equal(privateHidden, false);
+      assert.equal(controller.signal.aborted, !sameAccount);
+      if (!sameAccount) assert.equal(sheet, undefined);
       assert.equal(fence.browser(destination), keep ? browserId : undefined);
       assert.equal(pendingCommand, pending);
       assert.ok(unchanged());

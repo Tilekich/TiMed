@@ -54,6 +54,7 @@ export function createWebInventory({ api, store, ui, cutoverEnabled, fence }) {
     journal = catalogChoice = catalogSearch = productPage = undefined;
     commandNotice = '';
     ui.clear();
+    ui.hidePrivate(false);
   }
 
   function renderEntry(message = authNote) {
@@ -143,6 +144,24 @@ export function createWebInventory({ api, store, ui, cutoverEnabled, fence }) {
     if (error.status !== 401 || session !== origin) return false;
     showFailure(error);
     return true;
+  }
+
+  async function verifyWorkspace(origin) {
+    if (session !== origin) return;
+    mode = 'checking';
+    ui.hidePrivate(true);
+    renderEntry('');
+    try {
+      await api.verifyProfile(origin.profile, origin.signal);
+    } catch (error) {
+      if (session === origin) showFailure(error);
+      return;
+    }
+    if (session === origin) {
+      mode = 'server';
+      ui.show();
+      ui.hidePrivate(false);
+    }
   }
 
   function openLocal() {
@@ -596,18 +615,14 @@ export function createWebInventory({ api, store, ui, cutoverEnabled, fence }) {
         return async (body) => {
           if (session !== origin || signal.aborted) throw new ApiError(401, 'account_changed');
           try {
-            return await api.legacyCutover(profile, cabinet, 'activate', body, signal, fence.browser(destination));
+            // Once sent, activation and its account check belong to the workspace, not the sheet.
+            return await api.legacyCutover(profile, cabinet, 'activate', body, origin.signal, fence.browser(destination));
           } catch (error) {
-            if (!signal.aborted && session === origin && !clearIfUnauthorized(error, origin) && error.status === 404) {
-              // The cabinet may have disappeared, or the POST may have used a different account's cookie.
-              try {
-                await api.verifyProfile(profile, signal);
-              } catch (sessionError) {
-                if (!signal.aborted && session === origin) showFailure(sessionError);
-              }
-            }
-            // Keep the POST outcome separate from the follow-up session check.
+            clearIfUnauthorized(error, origin);
             throw error;
+          } finally {
+            // A failed session check clears the view without replacing the POST outcome.
+            await verifyWorkspace(origin);
           }
         };
       }),

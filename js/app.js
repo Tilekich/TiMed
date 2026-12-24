@@ -79,6 +79,7 @@ const web = webEnabled ? createWebInventory({
   api: createServerAdapter(), store: tabStore,
   ui: {
     clear: clearWorkspace, inert: setAppInert, show: showApp, render: renderView, resumeGuest: enterGuest,
+    hidePrivate: (hidden) => document.body.classList.toggle('session-checking', hidden),
     openPlace: openAddPlace, openSheet, closeSheet, sheetHead, icon: ICON, toast, migrationEntry
   },
   cutoverEnabled, fence: legacyFence
