@@ -1,5 +1,22 @@
 # TiMed - progress
 
+## 2026-12-25 - repository security hardening, review pending
+
+- Prepared from `development@3a9873fc71e59ef2110f15c05d21ab216dee3364`.
+  `.gitignore` now excludes local credentials and backup paths while
+  preserving `.env.example` and SQL migrations. `git check-ignore` verified
+  38 excluded and 7 permitted paths, and no existing tracked file is ignored.
+- Added a version-checked Gitleaks pre-commit hook and a read-only GitHub
+  Actions workflow with a pinned checkout action, pinned Gitleaks release
+  and verified SHA-256. The local hook accepted safe staged content and
+  rejected a staged synthetic token; `actionlint` passed.
+- `vite.config.js` explicitly exports only the two public feature flags
+  and retains Vite's base path. Web **86/86** and both builds passed.
+  A build-time test injected 16 synthetic values: neither bundle exposed
+  any; the negative control with unrestricted `VITE_` exposure found four.
+- No server changes or production deployment. Next: review the proposed
+  changes before enabling the workflow on GitHub. Stage 6 has not started.
+
 ## 2026-12-24 - stage 5 complete on development
 
 - [PR #11](https://github.com/Tilekich/TiMed/pull/11) merged into

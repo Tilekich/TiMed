@@ -1,0 +1,16 @@
+#!/bin/sh
+# Enable per clone with: git config --local core.hooksPath .githooks
+set -eu
+
+version=8.30.1
+if ! command -v gitleaks >/dev/null 2>&1; then
+    echo "Install Gitleaks $version from its official release and add it to PATH." >&2
+    exit 1
+fi
+installed=$(gitleaks version)
+if [ "${installed#v}" != "$version" ]; then
+    echo "This repository requires Gitleaks $version." >&2
+    exit 1
+fi
+
+exec gitleaks git --staged --redact=100 --no-banner --ignore-gitleaks-allow

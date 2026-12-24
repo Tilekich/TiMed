@@ -41,6 +41,12 @@ export default defineConfig(({ mode }) => {
   };
   return {
     base: env.VITE_BASE_PATH || '/',
+    // Do not expose every variable with a VITE_ prefix to browser code.
+    envPrefix: [],
+    define: {
+      'import.meta.env.VITE_TIMED_WEB_API': JSON.stringify(env.VITE_TIMED_WEB_API === '1' ? '1' : '0'),
+      'import.meta.env.VITE_TIMED_LEGACY_CUTOVER': JSON.stringify(env.VITE_TIMED_LEGACY_CUTOVER === '1' ? '1' : '0'),
+    },
     server: transport,
     preview: transport,
     plugins: [{ name: 'timed-fiscal-receipt-local', configureServer: mountFiscalReceipt, configurePreviewServer: mountFiscalReceipt }],
