@@ -35,6 +35,7 @@ class AuthSettings(BaseSettings):
 
     issuer: str
     web_origin: str
+    web_app_path: str | None = None
     web_client_id: str = "timed-web"
     native_client_ids: frozenset[str] = frozenset({"timed-android", "timed-ios"})
     web_client_secret: SecretStr
@@ -53,6 +54,8 @@ class AuthSettings(BaseSettings):
                 raise ValueError("Use a canonical HTTPS origin and issuer")
         if urlsplit(self.web_origin).path or not urlsplit(self.issuer).path:
             raise ValueError("Configure a Web origin and the full realm issuer URL")
+        if self.web_app_path is not None and not re.fullmatch(r"/(?:[A-Za-z0-9_-]+/)*", self.web_app_path):
+            raise ValueError("Configure a same-origin Web directory path with a trailing slash")
         if not self.web_client_id or self.web_client_id in self.native_client_ids:
             raise ValueError("Web and native OIDC clients must have distinct IDs")
         if self.web_client_secret.get_secret_value() in ("", "REPLACE_ME"):

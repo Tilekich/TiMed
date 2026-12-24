@@ -1,5 +1,32 @@
 # TiMed - progress
 
+## 2026-12-24 - stage 5.1, Web API adapter
+
+- `feature/web-api-adapter` starts from `development@74a2743`. The
+  existing Vite UI uses the local or server adapter in
+  `js/inventory-data.js`. The explicitly enabled Web server mode adds
+  OIDC login/registration/logout, personal inventory and catalog search,
+  batches, places, expiry, stock movements and movement history.
+- Browser sessions use HttpOnly cookies. Account changes clear the older
+  view and invalidate in-flight reads. A pending command is stored for
+  its account and household in the current tab and can be retried with
+  the same UUID and body after a lost reply; conflicts require a fresh
+  read and explicit action. Server failures do not select local storage.
+- The separate guest workspace in the enabled build does not change the
+  existing `timed.mvp.v2` or backup. The default local-only build remains
+  available. Schedule and receipts stay local; legacy transfer and the
+  private history archive are deferred.
+- Added adapter/auth regression tests and the
+  [configuration and verification guide](docs/WEB_API_ADAPTER.md).
+  Backend 61/61 on PostgreSQL 17.12 and Keycloak, including schema check
+  with rollback and migration rollback/re-apply. Web 52/52 and both Vite
+  build modes passed. Isolated Edge + Vite + FastAPI + PostgreSQL +
+  Keycloak verified guest inventory and receipt UI, actual registration
+  and logout/login, account separation, catalog selection, exact expiry,
+  stock and history, a lost reply followed by retry after reload, version
+  conflict and outage. Gitleaks found no secrets in the changes.
+  See the handoff for the boundary with stage 5.2.
+
 ## 2026-12-24 - stage 4 complete on development
 
 - [PR #7](https://github.com/Tilekich/TiMed/pull/7) was merged into

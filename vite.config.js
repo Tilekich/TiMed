@@ -1,5 +1,5 @@
-import { defineConfig } from 'vite';
-import { copyFileSync, mkdirSync } from 'node:fs';
+import { defineConfig, loadEnv } from 'vite';
+import { copyFileSync, mkdirSync, readFileSync } from 'node:fs';
 import fiscalReceipt from './api/fiscal-receipt.js';
 import { FISCAL_API_PATH } from './js/fiscal-ticket.js';
 
@@ -31,7 +31,18 @@ function mountFiscalReceipt(server) {
   });
 }
 
-export default defineConfig({
-  base: process.env.VITE_BASE_PATH || '/',
-  plugins: [{ name: 'timed-fiscal-receipt-local', configureServer: mountFiscalReceipt, configurePreviewServer: mountFiscalReceipt }],
+export default defineConfig(({ mode }) => {
+  const env = loadEnv(mode, process.cwd(), ['VITE_', 'TIMED_VITE_']);
+  const { TIMED_VITE_API_TARGET: target, TIMED_VITE_TLS_CERT: cert, TIMED_VITE_TLS_KEY: key } = env;
+  if (Boolean(cert) !== Boolean(key)) throw new Error('Configure both Vite TLS files');
+  const transport = {
+    ...(target ? { proxy: { '^/v1/': { target } } } : {}),
+    ...(cert ? { https: { cert: readFileSync(cert), key: readFileSync(key) } } : {})
+  };
+  return {
+    base: env.VITE_BASE_PATH || '/',
+    server: transport,
+    preview: transport,
+    plugins: [{ name: 'timed-fiscal-receipt-local', configureServer: mountFiscalReceipt, configurePreviewServer: mountFiscalReceipt }],
+  };
 });
