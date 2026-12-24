@@ -39,8 +39,7 @@ const localStore = {
 };
 const tabStore = {
   getItem: (key) => sessionStorage.getItem(key),
-  setItem: (key, value) => sessionStorage.setItem(key, value),
-  removeItem: (key) => sessionStorage.removeItem(key)
+  setItem: (key, value) => sessionStorage.setItem(key, value)
 };
 const local = createLocalAdapter(localStore, { separateGuest: webEnabled });
 let state = loadState();
@@ -71,7 +70,7 @@ let receiptJob = null;
 let fiscalReceipt = null;
 let photoCamera = null;
 const web = webEnabled ? createWebInventory({
-  api: createServerAdapter({ store: tabStore }), store: tabStore,
+  api: createServerAdapter(), store: tabStore,
   ui: {
     clear: clearWorkspace, inert: setAppInert, show: showApp, render: renderView, resumeGuest: guestLogin,
     openPlace: openAddPlace, openSheet, closeSheet, sheetHead, icon: ICON, toast
@@ -90,7 +89,7 @@ function loadState() {
 }
 
 function save() {
-  if (web && web.mode !== 'guest') throw new Error('Local writes are only available in guest mode');
+  if (!localWorkspace()) throw new Error('Local writes are only available in guest mode');
   try {
     if (storageUnavailable) throw new Error('Existing local data could not be read');
     const current = me();
@@ -112,6 +111,10 @@ function save() {
 function me() {
   if (web && web.mode !== 'guest') return web.user;
   return state.users.find((user) => user.id === state.session) || null;
+}
+
+function localWorkspace() {
+  return !web || web.mode === 'guest';
 }
 
 function clearWorkspace() {
@@ -775,6 +778,7 @@ function openMedForm(medOrOptions = null, options = {}) {
 }
 
 function saveMed() {
+  if (!localWorkspace()) return;
   const user = me();
   const form = $('#med-form');
   if (!user || !form) return;
@@ -910,6 +914,7 @@ function changeQty(id, delta) {
 }
 
 function removeReminder(reminderId) {
+  if (!localWorkspace()) return;
   const user = me();
   if (!user) return;
   removeReminderRecord(user, reminderId);
@@ -920,6 +925,7 @@ function removeReminder(reminderId) {
 }
 
 function openDeleteMedConfirm(id) {
+  if (!localWorkspace()) return toast('Удаление серверного лекарства пока недоступно');
   const user = me();
   const med = user ? user.meds.find((item) => item.id === id) : null;
   if (!med) return;
@@ -937,6 +943,7 @@ function openDeleteMedConfirm(id) {
 }
 
 function deleteMed(id) {
+  if (!localWorkspace()) return toast('Удаление серверного лекарства пока недоступно');
   const user = me();
   if (!user) return;
   if (!user.meds.some((med) => med.id === id)) return;
@@ -948,6 +955,7 @@ function deleteMed(id) {
 }
 
 function openReminderSheet() {
+  if (!localWorkspace()) return;
   const user = me();
   if (!user) return;
   if (!user.meds.length) {
@@ -979,6 +987,7 @@ function openReminderSheet() {
 }
 
 function saveReminder() {
+  if (!localWorkspace()) return;
   const user = me();
   const form = $('#reminder-form');
   if (!user || !form) return;
@@ -1092,6 +1101,7 @@ function deletePlace(id) {
   toast('Место удалено');
 }
 function openJournal() {
+  if (!localWorkspace()) return;
   const user = me();
   if (!user) return;
   const entries = user.purchases.slice().sort((a, b) => String(b.at).localeCompare(String(a.at)));
@@ -1128,6 +1138,7 @@ function openFamily() {
 }
 
 function openResetConfirm() {
+  if (!localWorkspace()) return;
   openSheet(`
     ${sheetHead('Сбросить всё?', 'Это действие нельзя отменить')}
     <div class="confirm-hero">${ICON('alert')}</div>
@@ -1142,6 +1153,7 @@ function openResetConfirm() {
 }
 
 function resetAll() {
+  if (!localWorkspace()) return;
   try {
     local.reset();
   } catch (error) {
@@ -1180,6 +1192,7 @@ function switchUser() {
 }
 
 function loadDemo() {
+  if (!localWorkspace()) return;
   const user = me();
   if (!user) return;
   if (user.meds.length) {
@@ -1882,6 +1895,7 @@ function renderReceiptReview(rows, manual = false) {
 }
 
 function confirmReceipt(form) {
+  if (!localWorkspace()) return;
   const user = me();
   const error = $('#receipt-error');
   if (receiptPendingRows.length) {
@@ -2382,6 +2396,7 @@ function handleAction(action, element) {
 }
 
 function toggleIntake(user, reminder) {
+  if (!localWorkspace()) return;
   const med = user.meds.find((item) => item.id === reminder.medId);
   if (!med) return;
   const result = intakeChange(user, reminder, dateKey(), () =>
@@ -2402,6 +2417,7 @@ function toggleIntake(user, reminder) {
 }
 
 function saveDetailReminder(form) {
+  if (!localWorkspace()) return;
   const user = me();
   if (!user || !form) return;
   const medId = form.dataset.med;

@@ -1,9 +1,9 @@
 import { readState, writeState, STORAGE_KEY, BACKUP_KEY } from './storage.js';
 import { saveMedication, adjustQuantity, removeMedication } from './medications.js';
 import { upsertPlace, removePlace, inferPlaceIcon, PLACE_TONES } from './places.js';
+import { createPendingInventoryStore } from './pending-inventory.js';
 
 export const GUEST_DATA_KEY = 'timed.web.guest.v1';
-export const PENDING_COMMAND_KEY = 'timed.web.pending.v1';
 
 export function createLocalAdapter(store, { separateGuest = false } = {}) {
   const keyFor = (key) => separateGuest
@@ -44,8 +44,11 @@ export function stockAmount(value, positive = false) {
 const pathFor = (profile) => `/v1/households/${encodeURIComponent(profile.personal_household_id)}`;
 const cabinetPath = (profile, cabinet) => `${pathFor(profile)}/cabinets/${encodeURIComponent(cabinet)}`;
 const query = (path, params) => `${path}?${new URLSearchParams(params)}`;
+const commandScope = (profile) => `${profile.id}:${profile.personal_household_id}`;
 
-export function createServerAdapter({ fetcher = fetch, uuid = () => crypto.randomUUID(), store } = {}) {
+export function createServerAdapter({
+  fetcher = fetch, uuid = () => crypto.randomUUID(), store = createPendingInventoryStore()
+} = {}) {
   let busy = false;
 
   async function request(path, { body, signal } = {}) {
@@ -80,6 +83,10 @@ export function createServerAdapter({ fetcher = fetch, uuid = () => crypto.rando
           && [404, 409, 422].includes(response.status)) {
         throw new ApiError(response.status, result.reason);
       }
+      if (response.status === 422 && Array.isArray(result?.detail) && result.detail.length &&
+          result.detail.every((issue) => issue?.loc?.[0] === 'body' && typeof issue.type === 'string')) {
+        throw new ApiError(422, 'invalid_command');
+      }
       // A gateway error or a reply without the expected acknowledgement cannot settle a command.
       throw new ApiError(response.status, 'unconfirmed', { uncertain: true });
     }
@@ -103,61 +110,37 @@ export function createServerAdapter({ fetcher = fetch, uuid = () => crypto.rando
     return rows;
   }
 
-  function storedCommand() {
-    try {
-      const value = JSON.parse(store.getItem(PENDING_COMMAND_KEY));
-      return UUID.test(value?.account) && UUID.test(value?.household) &&
-        UUID.test(value?.body?.command_id) && UUID.test(value.body.cabinet_id) ? value : null;
-    } catch {
-      return null;
+  async function verifyProfile(profile, signal) {
+    const session = await api.profile(signal);
+    if (session.id !== profile.id || session.personal_household_id !== profile.personal_household_id) {
+      throw new ApiError(401, 'account_changed');
     }
-  }
-
-  function pending(profile) {
-    const value = storedCommand();
-    if (value && (value.account !== profile.id || value.household !== profile.personal_household_id)) {
-      store.removeItem(PENDING_COMMAND_KEY);
-      return null;
-    }
-    return value?.body || null;
   }
 
   async function send(profile, cabinet, fields, signal) {
     if (busy) throw new ApiError(0, 'busy');
     if (signal?.aborted) throw new ApiError(0, 'unavailable');
-    let command = pending(profile);
-    if (fields) {
-      if (command) throw new ApiError(0, 'pending');
-      command = { ...fields, command_id: uuid(), cabinet_id: cabinet };
-      // Persist before sending: reloads and lost acknowledgements must reuse this exact operation.
-      store.setItem(PENDING_COMMAND_KEY, JSON.stringify({
-        account: profile.id, household: profile.personal_household_id, body: command
-      }));
-    }
-    if (!command) throw new ApiError(0, 'no_pending');
     busy = true;
     try {
-      const session = await api.profile(signal);
-      if (session.id !== profile.id || session.personal_household_id !== profile.personal_household_id) {
-        pending(session);
-        throw new ApiError(401, 'account_changed');
+      await verifyProfile(profile, signal);
+      const scope = commandScope(profile);
+      const command = fields ? { ...fields, command_id: uuid(), cabinet_id: cabinet } : await store.get(scope);
+      if (!command) throw new ApiError(0, 'no_pending');
+      if (fields && !await store.reserve(scope, command)) {
+        throw new ApiError(0, 'pending');
       }
       let result;
       try {
         result = await request(`${pathFor(profile)}/commands`, { body: command, signal });
       } catch (error) {
-        if (!error.uncertain) discard(command);
+        if (!error.uncertain) await store.settle(scope, command.command_id);
         throw error;
       }
-      discard(command);
+      await store.settle(scope, command.command_id);
       return result;
     } finally {
       busy = false;
     }
-  }
-
-  function discard(command) {
-    if (storedCommand()?.body.command_id === command.command_id) store.removeItem(PENDING_COMMAND_KEY);
   }
 
   const api = {
@@ -195,10 +178,9 @@ export function createServerAdapter({ fetcher = fetch, uuid = () => crypto.rando
     product: (id, params, signal) => request(query(`/v1/catalog/products/${encodeURIComponent(id)}`, params), { signal }),
     package: (id, market, signal) => request(query(`/v1/catalog/packages/${encodeURIComponent(id)}`, { market }), { signal }),
     lookup: (params, signal) => request(query('/v1/catalog/lookup', params), { signal }),
-    pending, newId: uuid,
+    verifyProfile, pending: (profile) => store.get(commandScope(profile)), newId: uuid,
     execute: (profile, cabinet, fields, signal) => send(profile, cabinet, fields, signal),
-    retry: (profile, signal) => send(profile, null, null, signal),
-    discardPending: (profile) => { const command = pending(profile); if (command) discard(command); }
+    retry: (profile, signal) => send(profile, null, null, signal)
   };
   return api;
 }

@@ -1,5 +1,27 @@
 # TiMed - progress
 
+## 2026-12-24 - stage 5.1 final review
+
+- Reviewed [PR #8](https://github.com/Tilekich/TiMed/pull/8) at `45affd4`
+  against `development@74a2743`. The original tab-local command record
+  could be lost on close or logout, and separate tabs could reserve
+  different UUIDs for overlapping attempts.
+- Pending commands now reserve a single IndexedDB slot atomically per
+  account and household before sending. A terminal server acknowledgement
+  settles only the matching UUID; logout and account changes do not discard
+  unresolved work. The verified owner can retry from a reopened tab.
+  Added regression tests for concurrent reservations, stale responses and
+  definitive request validation; verified identity again before presenting
+  inventory or movement history.
+- Added explicit guards for local-only mutations in server mode and an
+  explanatory note in the read-only name field. Backend 61/61 on
+  PostgreSQL and Keycloak; schema verification and Alembic rollback
+  passed. Web 55/55 and both Vite builds passed. Edge end-to-end verified
+  replay from a new tab without a duplicate movement, cookie flags,
+  escaped display names, account isolation, version conflicts, outage and
+  intact legacy storage. Gitleaks found no secrets. Next: await separate
+  approval to merge. Stage 5.2 has not started.
+
 ## 2026-12-24 - stage 5.1, Web API adapter
 
 - `feature/web-api-adapter` starts from `development@74a2743`. The

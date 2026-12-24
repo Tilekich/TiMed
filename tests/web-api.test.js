@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  createLocalAdapter, createServerAdapter, createSessionGuard, GUEST_DATA_KEY, PENDING_COMMAND_KEY, stockAmount
+  createLocalAdapter, createServerAdapter, createSessionGuard, GUEST_DATA_KEY, stockAmount
 } from '../js/inventory-data.js';
 import { BACKUP_KEY, STORAGE_KEY } from '../js/storage.js';
 
@@ -11,6 +11,21 @@ function memory(initial = {}) {
     getItem: (key) => values.get(key) ?? null,
     setItem: (key, value) => values.set(key, value),
     removeItem: (key) => values.delete(key)
+  };
+}
+
+function pendingStore() {
+  const values = new Map();
+  return {
+    get: async (key) => values.get(key) ?? null,
+    async reserve(key, body) {
+      if (values.has(key)) return false;
+      values.set(key, body);
+      return true;
+    },
+    async settle(key, commandId) {
+      if (values.get(key)?.command_id === commandId) values.delete(key);
+    }
   };
 }
 
@@ -49,7 +64,7 @@ test('guest adapter preserves legacy keys and existing local inventory behavior'
 
 test('server adapter pages inventory and retains exact decimal strings and expiry metadata', async () => {
   const called = [];
-  const adapter = createServerAdapter({ store: memory(), fetcher: async (url, options) => {
+  const adapter = createServerAdapter({ store: pendingStore(), fetcher: async (url, options) => {
     called.push(url);
     assert.equal(options.credentials, 'same-origin');
     assert.equal(options.cache, 'no-store');
@@ -83,7 +98,7 @@ test('server adapter pages inventory and retains exact decimal strings and expir
 });
 
 test('ambiguous write is retried with the identical command after adapter recreation', async () => {
-  const store = memory();
+  const store = pendingStore();
   const posts = [];
   const fetcher = async (url, options) => {
     if (url === '/v1/me') return json(alice);
@@ -94,17 +109,20 @@ test('ambiguous write is retried with the identical command after adapter recrea
   const first = createServerAdapter({ store, fetcher, uuid: () => id(12) });
   const input = { kind: 'stock.credit', entity_id: batch, base_version: 3, quantity: '0.25' };
   await assert.rejects(first.execute(alice, cabinet, input), { uncertain: true });
-  assert.ok(store.getItem(PENDING_COMMAND_KEY));
-  const reopened = createServerAdapter({ store, fetcher, uuid: () => assert.fail('Must not generate another ID') });
+  assert.ok(await first.pending(alice));
+  let generated = 0;
+  const reopened = createServerAdapter({ store, fetcher, uuid: () => { generated++; return id(99); } });
   await assert.rejects(reopened.execute(alice, cabinet, input), { reason: 'pending' });
+  const beforeRetry = generated;
   await reopened.retry(alice);
+  assert.equal(generated, beforeRetry);
   assert.deepEqual(posts[1], posts[0]);
   assert.equal(posts[1].command_id, id(12));
-  assert.equal(store.getItem(PENDING_COMMAND_KEY), null);
+  assert.equal(await reopened.pending(alice), null);
 });
 
 test('terminal version conflict is surfaced without a retry, but unconfirmed acknowledgements remain pending', async () => {
-  const store = memory();
+  const store = pendingStore();
   const posts = [];
   const adapter = createServerAdapter({ store, uuid: () => id(13 + posts.length), fetcher: async (url, options) => {
     if (url === '/v1/me') return json(alice);
@@ -115,41 +133,96 @@ test('terminal version conflict is surfaced without a retry, but unconfirmed ack
   } });
   const input = { kind: 'stock.debit', entity_id: batch, base_version: 2, quantity: '1' };
   await assert.rejects(adapter.execute(alice, cabinet, input), { status: 409, reason: 'stale_version' });
-  assert.equal(adapter.pending(alice), null);
+  assert.equal(await adapter.pending(alice), null);
   assert.equal(posts.length, 1);
   await assert.rejects(adapter.execute(alice, cabinet, { ...input, base_version: 3 }), { uncertain: true });
-  assert.equal(adapter.pending(alice).command_id, id(14));
+  assert.equal((await adapter.pending(alice)).command_id, id(14));
 });
 
-test('expired authorization does not issue a write, and account switches scrub pending commands and stale requests', async () => {
-  const store = memory();
+test('expired authorization does not issue a write, and another account cannot display or replay a pending command', async () => {
+  const store = pendingStore();
   let identity = 'expired';
-  const adapter = createServerAdapter({ store, uuid: () => id(15), fetcher: async (url) => {
-    assert.equal(url, '/v1/me', 'must not POST before matching the authenticated account');
-    return identity === 'expired' ? json({ detail: 'Authentication required' }, 401) : json(bob);
+  const adapter = createServerAdapter({ store, uuid: () => id(15), fetcher: async (url, options) => {
+    if (url !== '/v1/me') {
+      assert.equal(identity, 'alice');
+      assert.equal(JSON.parse(options.body).command_id, id(15));
+      throw new Error('reply lost');
+    }
+    if (identity === 'expired') return json({ detail: 'Authentication required' }, 401);
+    return json(identity === 'alice' ? alice : bob);
   } });
   const input = { kind: 'stock.credit', entity_id: batch, base_version: 1, quantity: '2' };
   await assert.rejects(adapter.execute(alice, cabinet, input), { status: 401 });
-  assert.equal(adapter.pending(alice).entity_id, batch);
+  assert.equal(await adapter.pending(alice), null);
+  identity = 'alice';
+  await assert.rejects(adapter.execute(alice, cabinet, input), { uncertain: true });
   identity = 'bob';
   await assert.rejects(adapter.retry(alice), { status: 401, reason: 'account_changed' });
-  assert.equal(adapter.pending(bob), null);
-  assert.equal(store.getItem(PENDING_COMMAND_KEY), null);
+  assert.equal(await adapter.pending(bob), null);
+  assert.equal((await adapter.pending(alice)).entity_id, batch);
+});
 
+test('a response that arrives after a session switch is discarded even if fetch ignores cancellation', async () => {
+  let respond;
+  const adapter = createServerAdapter({ store: pendingStore(), fetcher: () =>
+    new Promise((resolve) => { respond = resolve; }) });
   const guard = createSessionGuard();
   const previous = guard.start();
+  const staleRead = adapter.profile(previous);
   const next = guard.start();
   assert.ok(previous.aborted);
   assert.equal(guard.owns(previous), false);
   assert.equal(guard.owns(next), true);
-  const staleRead = adapter.profile(next);
+  respond(json(alice));
   guard.clear();
   assert.equal(guard.owns(next), false);
   await assert.rejects(staleRead, { status: 0 });
 });
 
 test('when a pending command cannot be saved, the server adapter never sends it', async () => {
-  const adapter = createServerAdapter({ store: { ...memory(), setItem() { throw new Error('quota'); } },
-    uuid: () => id(16), fetcher: async () => assert.fail('No request expected') });
+  const adapter = createServerAdapter({ store: { ...pendingStore(), async reserve() { throw new Error('quota'); } },
+    uuid: () => id(16), fetcher: async (url) => {
+      assert.equal(url, '/v1/me', 'only the authenticated profile can be fetched before saving');
+      return json(alice);
+    } });
   await assert.rejects(adapter.execute(alice, cabinet, { kind: 'place.create', entity_id: id(17), name: 'Shelf' }), /quota/);
+});
+
+test('another tab cannot reserve a new UUID while the first write is unresolved', async () => {
+  const store = pendingStore();
+  let release;
+  let sent;
+  const started = new Promise((resolve) => { sent = resolve; });
+  const posted = new Promise((resolve) => { release = resolve; });
+  const first = createServerAdapter({ store, uuid: () => id(21), fetcher: async (url, options) => {
+    if (url === '/v1/me') return json(alice);
+    sent();
+    await posted;
+    return applied(JSON.parse(options.body));
+  } });
+  const second = createServerAdapter({ store, uuid: () => id(22), fetcher: async (url) => {
+    assert.equal(url, '/v1/me');
+    return json(alice);
+  } });
+  const fields = { kind: 'stock.debit', entity_id: batch, base_version: 4, quantity: '1' };
+  const running = first.execute(alice, cabinet, fields);
+  await started;
+  try {
+    await assert.rejects(second.execute(alice, cabinet, fields), { reason: 'pending' });
+    assert.equal((await second.pending(alice)).command_id, id(21));
+  } finally {
+    release();
+    await running;
+  }
+  assert.equal(await second.pending(alice), null);
+});
+
+test('request validation failure does not leave a command permanently pending', async () => {
+  const adapter = createServerAdapter({ store: pendingStore(), uuid: () => id(23), fetcher: async (url) => {
+    if (url === '/v1/me') return json(alice);
+    return json({ detail: [{ loc: ['body', 'name'], type: 'string_too_short' }] }, 422);
+  } });
+  await assert.rejects(adapter.execute(alice, cabinet, { kind: 'place.create', entity_id: id(24), name: '' }),
+    { status: 422, reason: 'invalid_command' });
+  assert.equal(await adapter.pending(alice), null);
 });

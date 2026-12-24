@@ -11,7 +11,9 @@ const conflictMessages = {
   command_id_conflict: 'Эта команда не совпадает с зарегистрированной. Проверьте текущие данные.',
   entity_conflict: 'Запись уже существует. Проверьте текущие данные.',
   stock_limit: 'Количество превышает предел хранения.',
-  not_found: 'Запись не найдена или больше недоступна.'
+  not_found: 'Запись не найдена или больше недоступна.',
+  invalid_command: 'Сервер не принял заполненные поля. Проверьте данные и попробуйте снова.',
+  no_pending: 'Эта команда уже обработана в другой вкладке. Данные обновлены.'
 };
 
 export function expiryLabel(med) {
@@ -88,13 +90,15 @@ export function createWebInventory({ api, store, ui }) {
     try {
       const profile = await api.profile(signal);
       if (!guard.owns(signal)) return;
-      api.pending(profile); // Remove an unresolved command from a previous account before rendering data.
       modeHint('server');
       const cabinets = await api.cabinets(profile, signal);
       const selected = cabinets.find((entry) => entry.id === (cabinet || previous)) || cabinets[0];
       const inventory = selected ? await api.inventory(profile, selected.id, signal) : { places: [], meds: [], units: [], items: [] };
+      const pending = await api.pending(profile);
       if (!guard.owns(signal)) return;
-      session = { profile, cabinets, cabinet: selected, signal, user: {
+      await api.verifyProfile(profile, signal);
+      if (!guard.owns(signal)) return;
+      session = { profile, cabinets, cabinet: selected, signal, pending, user: {
         ...inventory, id: profile.id, name: profile.display_name, guest: false, reminders: [], intakes: [], purchases: []
       } };
       mode = 'server';
@@ -130,11 +134,6 @@ export function createWebInventory({ api, store, ui }) {
   }
 
   function signOut() {
-    if (writing) return;
-    if (session && api.pending(session.profile)) {
-      if (!window.confirm('Результат команды не подтверждён. При выходе возможность повтора в этой вкладке будет сброшена. Выйти?')) return;
-      api.discardPending(session.profile);
-    }
     clear('checking');
     modeHint('entry');
     channel?.postMessage('invalidate');
@@ -149,15 +148,21 @@ export function createWebInventory({ api, store, ui }) {
   }
 
   async function reload(origin) {
-    const inventory = await api.inventory(origin.profile, origin.cabinet.id, origin.signal);
+    const [inventory, pending] = await Promise.all([
+      origin.cabinet ? api.inventory(origin.profile, origin.cabinet.id, origin.signal) : null,
+      api.pending(origin.profile)
+    ]);
     if (!guard.owns(origin.signal) || session !== origin) return false;
-    Object.assign(origin.user, inventory);
+    await api.verifyProfile(origin.profile, origin.signal);
+    if (!guard.owns(origin.signal) || session !== origin) return false;
+    if (inventory) Object.assign(origin.user, inventory);
+    origin.pending = pending;
     ui.render();
     return true;
   }
 
   async function submitCommand(fields, errorNode = null) {
-    if (!session?.cabinet || writing) return;
+    if (!session || (fields && !session.cabinet) || writing) return;
     const origin = session;
     writing = true;
     let reconciled = false;
@@ -176,19 +181,21 @@ export function createWebInventory({ api, store, ui }) {
         showFailure(error, reconciled ? 'Команда выполнена. Не удалось обновить список — повторите проверку.' : '');
         return;
       }
-      const message = conflictMessages[error.reason] || (api.pending(origin.profile)
-        ? 'Результат команды не подтверждён. Проверьте связь и повторите ту же команду.'
-        : error instanceof ApiError ? 'Сервер недоступен или отклонил операцию.' : 'Не удалось подготовить безопасный повтор команды.');
-      if (error.status === 409 || api.pending(origin.profile)) {
-        commandNotice = message;
-        ui.closeSheet();
-        try {
+      try {
+        const pending = await api.pending(origin.profile);
+        if (!guard.owns(origin.signal)) return;
+        const message = conflictMessages[error.reason] || (pending
+          ? 'Результат команды не подтверждён. Проверьте связь и повторите ту же команду.'
+          : error instanceof ApiError ? 'Сервер недоступен или отклонил операцию.' : 'Не удалось подготовить безопасный повтор команды.');
+        if (error.status === 409 || pending || error.reason === 'no_pending') {
+          commandNotice = message;
+          ui.closeSheet();
           await reload(origin);
-        } catch (failure) {
-          if (guard.owns(origin.signal)) showFailure(failure, message);
-        }
-      } else if (errorNode?.isConnected) errorNode.textContent = message;
-      else ui.toast(message);
+        } else if (errorNode?.isConnected) errorNode.textContent = message;
+        else ui.toast(message);
+      } catch (failure) {
+        if (guard.owns(origin.signal)) showFailure(failure, 'Не удалось проверить результат команды. Повторите проверку.');
+      }
     } finally {
       writing = false;
     }
@@ -196,7 +203,7 @@ export function createWebInventory({ api, store, ui }) {
 
   function banner() {
     if (!session) return '';
-    const pending = api.pending(session.profile);
+    const pending = session.pending;
     const cabinetPicker = session.cabinets.length > 1 ? `
       <label class="field"><span class="field__label">Серверная аптечка</span>
         <select id="server-cabinet"${pending ? ' disabled' : ''}>${session.cabinets.map((cabinet) =>
@@ -204,8 +211,7 @@ export function createWebInventory({ api, store, ui }) {
       </label>` : '';
     return `${cabinetPicker}${commandNotice || pending ? `<div class="sheet__note" role="status">
       ${E(commandNotice || 'Есть неподтверждённая команда. Проверьте её результат перед другими изменениями.')}
-      ${pending ? `<button class="btn btn--ghost btn--sm" type="button" data-action="server-retry">Повторить ту же команду</button>
-        <button class="btn btn--ghost btn--sm" type="button" data-action="server-abandon">Отказаться от повтора</button>` : ''}
+      ${pending ? '<button class="btn btn--ghost btn--sm" type="button" data-action="server-retry">Повторить ту же команду</button>' : ''}
     </div>` : ''}`;
   }
 
@@ -232,6 +238,7 @@ export function createWebInventory({ api, store, ui }) {
         ${catalogChoice ? `<p class="form-hint">Упаковка каталога: ${E(options.name)} (${E(catalogChoice.market)}).</p>` : ''}
         <label class="field"><span class="field__label">Название</span>
           <input name="name" value="${E(name)}" maxlength="200" required${batch || parent ? ' readonly' : ''}></label>
+        ${batch ? '<p class="form-hint">На сервере можно изменить срок и место. Переименование и удаление пока недоступны.</p>' : ''}
         ${batch ? '' : `
           <label class="field"><span class="field__label">Штрих-код (необязательно)</span>
             <input name="barcode" value="${E(options.barcode || '')}" maxlength="200" autocomplete="off"></label>
@@ -357,7 +364,11 @@ export function createWebInventory({ api, store, ui }) {
     ui.openSheet(`${ui.sheetHead('История движений', E(batch.name))}
       <div id="server-history-results" aria-live="polite"></div>`);
     const result = $('#server-history-results');
-    void readInto(result, ({ profile, cabinet, signal }) => api.movements(profile, cabinet.id, id, cursor, signal), (page) => {
+    void readInto(result, async ({ profile, cabinet, signal }) => {
+      const page = await api.movements(profile, cabinet.id, id, cursor, signal);
+      await api.verifyProfile(profile, signal);
+      return page;
+    }, (page) => {
       journal = page.next_before_at && page.next_before_id ?
         { id, cursor: { before_at: page.next_before_at, before_id: page.next_before_id } } : null;
       const labels = { opening: 'Начальный остаток', purchase: 'Начисление', adjust: 'Корректировка', take: 'Приём', reversal: 'Сторно' };
@@ -448,12 +459,6 @@ export function createWebInventory({ api, store, ui }) {
       case 'server-signout': signOut(); break;
       case 'server-refresh': void refresh(); break;
       case 'server-retry': void submitCommand(null); break;
-      case 'server-abandon':
-        if (session && !writing && window.confirm('Проверьте остатки и историю: команда могла выполниться. Отказаться от её повтора?')) {
-          api.discardPending(session.profile);
-          void refresh();
-        }
-        break;
       case 'server-catalog': openCatalog(); break;
       case 'server-catalog-next': if (catalogSearch) searchCatalog(catalogSearch); break;
       case 'server-product': openProduct(data.id, data.market); break;
@@ -503,7 +508,7 @@ export function createWebInventory({ api, store, ui }) {
     pagehide() { if (mode !== 'guest') { clear('checking'); renderEntry(''); } },
     pageshow() { if (mode !== 'guest') void refresh(); },
     visibility(hidden) {
-      if (hidden && mode === 'server') {
+      if (hidden && (mode === 'server' || mode === 'checking')) {
         suspended = true;
         clear('checking');
         renderEntry('');
