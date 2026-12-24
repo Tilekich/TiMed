@@ -45,17 +45,25 @@ try {
     if (result.exceptionDetails) throw Error(result.exceptionDetails.text);
     return result.result.value;
   };
+  const waitForElement = async (selector) => {
+    const deadline = Date.now() + 10_000;
+    do {
+      if (await evaluate(`Boolean(document.querySelector(${JSON.stringify(selector)}))`)) return;
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    } while (Date.now() < deadline);
+    throw Error(`Timed out waiting for ${selector}`);
+  };
   await send('Runtime.enable');
   await send('Page.enable');
   await send('Page.navigate', { url: process.env.TIMED_URL || 'http://127.0.0.1:5173/' });
-  await new Promise((resolve) => setTimeout(resolve, 800));
+  await waitForElement('#auth .auth__inner');
   await evaluate(`localStorage.setItem('timed.mvp.v2', JSON.stringify({version:3,session:'audit',users:[{
     id:'audit',name:'Проверка',email:'audit@example.invalid',guest:true,onboarded:true,role:'student',goal:'places',
     places:[{id:'p',name:'Шкаф',icon:'invalid legacy icon',tone:'teal'}],
     meds:[{id:'m',name:'Тестовый препарат',qty:2,unit:'шт.',exp:'2030-12-31',placeId:'p'}],
     reminders:[],purchases:[],intakes:[] }]}))`);
   await send('Page.reload', { ignoreCache: true });
-  await new Promise((resolve) => setTimeout(resolve, 800));
+  await waitForElement('.places-mini__icon use');
   const legacyIcon = await evaluate(`document.querySelector('.places-mini__icon use')?.getAttribute('href')`);
   if (legacyIcon !== '#i-box') throw Error('An invalid legacy place icon must use the fallback');
   const results = [];

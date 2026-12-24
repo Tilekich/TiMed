@@ -45,8 +45,8 @@ const tabStore = {
   getItem: (key) => sessionStorage.getItem(key),
   setItem: (key, value) => sessionStorage.setItem(key, value)
 };
-const local = createLocalAdapter(localStore, { separateGuest: webEnabled });
 const cutoverEnabled = import.meta.env.VITE_TIMED_LEGACY_CUTOVER === '1';
+const local = createLocalAdapter(localStore, { separateGuest: webEnabled, trackSnapshot: cutoverEnabled });
 const legacyFence = createLegacyFence({ managed: cutoverEnabled, store: localStore, locks: navigator.locks });
 let state = loadState();
 let lastSavedState = JSON.stringify(state);
@@ -89,19 +89,27 @@ const migration = createMigrationPreview({
   readTarget: (destination, signal) => web.readMigrationTarget(destination, signal),
   importTarget: (destination, signal, operation, body) => web.legacyImport(destination, signal, operation, body),
   cutoverTarget: (destination, signal, operation, body) => web.legacyCutover(destination, signal, operation, body),
+  prepareCutover: (destination, signal) => web.prepareCutover(destination, signal),
   cutoverComplete: () => web.refreshCutover(),
   fence: legacyFence
 });
 
 function loadState() {
   try {
-    return local.load();
+    const loaded = local.load();
+    storageUnavailable = false;
+    return loaded;
   } catch (error) {
     console.warn('TiMed: не удалось прочитать данные', error);
     // Never replace corrupt/inaccessible data with a successful write on this page load.
     storageUnavailable = true;
     return freshState();
   }
+}
+
+function reloadLocalState() {
+  state = loadState();
+  lastSavedState = JSON.stringify(state);
 }
 
 function save() {
@@ -1395,7 +1403,7 @@ function submitAuth() {
 
 async function enterGuest() {
   if (web && web.mode !== 'guest') web.openLocal();
-  if (!await legacyFence.enter()) {
+  if (!await legacyFence.enter() || !legacyFence.writable()) {
     if (web?.mode === 'guest') web.exitLocal();
     toast('Локальные данные доступны в разделе «Резервная копия и сверка».');
     return;
@@ -1404,6 +1412,7 @@ async function enterGuest() {
     legacyFence.leave();
     return;
   }
+  if (cutoverEnabled) reloadLocalState();
   guestLogin();
 }
 
@@ -2206,9 +2215,14 @@ window.addEventListener('pageshow', (event) => {
   if (!event.persisted) return;
   if (cutoverEnabled && localWorkspace()) {
     void legacyFence.enter().then((writable) => {
-      if (!writable) {
+      if (!writable || !legacyFence.writable()) {
         if (web) web.exitLocal();
         else renderAuth();
+      } else if (localWorkspace()) {
+        closeSheet(false);
+        reloadLocalState();
+        if (web && !me()) web.exitLocal();
+        else boot();
       }
     });
   } else web?.pageshow();
@@ -2662,6 +2676,9 @@ function boot() {
 if (web) web.boot();
 else if (!cutoverEnabled) boot();
 else void legacyFence.enter().then((writable) => {
-  if (writable) boot();
+  if (writable && legacyFence.writable()) {
+    reloadLocalState();
+    boot();
+  }
   else renderAuth();
 });

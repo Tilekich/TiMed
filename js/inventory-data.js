@@ -5,18 +5,35 @@ import { createPendingInventoryStore } from './pending-inventory.js';
 
 export const GUEST_DATA_KEY = 'timed.web.guest.v1';
 
-export function createLocalAdapter(store, { separateGuest = false } = {}) {
+export function createLocalAdapter(store, { separateGuest = false, trackSnapshot = false } = {}) {
   const keyFor = (key) => separateGuest
     ? (key === BACKUP_KEY ? `${GUEST_DATA_KEY}.backup` : GUEST_DATA_KEY)
     : key;
+  let snapshot;
   const data = {
     getItem: (key) => store.getItem(keyFor(key)),
-    setItem: (key, value) => store.setItem(keyFor(key), value)
+    setItem(key, value) {
+      store.setItem(keyFor(key), value);
+      if (key === STORAGE_KEY) snapshot = value;
+    }
   };
+  function checkSnapshot() {
+    if (trackSnapshot && snapshot !== data.getItem(STORAGE_KEY)) throw new Error('Local snapshot changed');
+  }
   return {
-    load: () => readState(data),
-    save: (state) => writeState(state, data),
-    reset: () => [STORAGE_KEY, BACKUP_KEY].forEach((key) => store.removeItem(keyFor(key))),
+    load() {
+      snapshot = data.getItem(STORAGE_KEY);
+      return readState({ getItem: () => snapshot });
+    },
+    save(state) {
+      checkSnapshot();
+      writeState(state, data);
+    },
+    reset() {
+      checkSnapshot();
+      for (const key of [STORAGE_KEY, BACKUP_KEY]) store.removeItem(keyFor(key));
+      snapshot = null;
+    },
     saveMedication, adjustQuantity, removeMedication, upsertPlace, removePlace
   };
 }
@@ -91,7 +108,7 @@ export function createServerAdapter({
       if (response.ok && matched && result.status === 'applied') return result;
       if (matched && ['conflict', 'rejected'].includes(result.status) && typeof result.reason === 'string'
           && [404, 409, 422].includes(response.status)) {
-        throw new ApiError(response.status, result.reason);
+        throw new ApiError(response.status, result.reason, { uncertain: result.reason === 'legacy_cutover_required' });
       }
       if (response.status === 422 && Array.isArray(result?.detail) && result.detail.length &&
           result.detail.every((issue) => issue?.loc?.[0] === 'body' && typeof issue.type === 'string')) {
@@ -127,7 +144,7 @@ export function createServerAdapter({
     }
   }
 
-  async function send(profile, cabinet, fields, signal, browser) {
+  async function send(profile, cabinet, fields, signal, browser, resolveOnly = false) {
     if (busy) throw new ApiError(0, 'busy');
     if (signal?.aborted) throw new ApiError(0, 'unavailable');
     busy = true;
@@ -141,7 +158,8 @@ export function createServerAdapter({
       }
       let result;
       try {
-        result = await request(`${pathFor(profile)}/commands`, { body: command, signal, browser });
+        const path = `${pathFor(profile)}/commands`;
+        result = await request(resolveOnly ? query(path, { resolve_only: true }) : path, { body: command, signal, browser });
       } catch (error) {
         if (!error.uncertain) await store.settle(scope, command.command_id);
         throw error;
@@ -207,7 +225,7 @@ export function createServerAdapter({
     lookup: (params, signal) => request(query('/v1/catalog/lookup', params), { signal }),
     verifyProfile, pending: (profile) => store.get(commandScope(profile)), newId: uuid,
     execute: (profile, cabinet, fields, signal, browser) => send(profile, cabinet, fields, signal, browser),
-    retry: (profile, signal, browser) => send(profile, null, null, signal, browser)
+    retry: (profile, signal, browser, resolveOnly) => send(profile, null, null, signal, browser, resolveOnly)
   };
   return api;
 }

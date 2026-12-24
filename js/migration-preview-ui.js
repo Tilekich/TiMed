@@ -97,7 +97,8 @@ const importErrors = {
   confirmation_changed: 'Источник, данные или цель изменились. Проверьте план заново.',
   confirmation_expired: 'Подтверждение устарело. Проверьте план заново.',
   import_not_found: 'Квитанция по этой аптечке не найдена.',
-  history_not_found: 'Архив удалён, отсутствует или срок хранения истёк.'
+  history_not_found: 'Архив удалён, отсутствует или срок хранения истёк.',
+  pending_inventory_command: 'Сначала проверьте ранее отправленную команду в разделе «Аптечка».'
 };
 
 const cutoverErrors = {
@@ -105,8 +106,15 @@ const cutoverErrors = {
   cutover_plan_changed: 'Профиль, снимок или выбор точности не совпадает с подтверждённым импортом. Переключение запрещено.',
   cutover_review_changed: 'Аптечка или сеанс изменились, либо сверка устарела. Выполните сверку заново.',
   cutover_already_active: 'Переключение уже подтверждено. Перечитайте состояние аптечки.',
-  cutover_pending_command: 'Есть незавершённая команда. Проверьте её состояние.'
+  cutover_pending_command: 'Есть незавершённая команда. Проверьте её состояние.',
+  pending_inventory_command: importErrors.pending_inventory_command
 };
+
+function activationRejected(error) {
+  return error.status === 401 || (error.status === 409 && [
+    'unmanaged_cutover_origin', 'cutover_review_invalid', 'cutover_review_changed', 'cutover_pending_command'
+  ].includes(error.reason));
+}
 
 function finalReport(result, report) {
   const fields = {
@@ -130,7 +138,7 @@ function finalReport(result, report) {
 }
 
 export function createMigrationPreview({
-  store, openSheet, sheetHead, target, readTarget, importTarget, cutoverTarget, cutoverComplete, fence
+  store, openSheet, sheetHead, target, readTarget, importTarget, cutoverTarget, prepareCutover, cutoverComplete, fence
 }) {
   const $ = (id) => document.getElementById(id);
   let source;
@@ -417,9 +425,14 @@ export function createMigrationPreview({
       } else {
         const { import_id: importId, browserId, review } = reviewed;
         const unchanged = () => store.getItem(snapshot.key) === snapshot.raw;
-        const result = await fence.switchTo(current, importId, browserId, unchanged, () => {
-          if (signal.aborted || !revalidate()) throw new Error('Сверка больше не действительна.');
-          return cutoverTarget(current, signal, 'activate', { review });
+        const result = await fence.switchTo(current, importId, browserId, {
+          unchanged,
+          async prepare() {
+            const dispatch = await prepareCutover(current, signal);
+            if (signal.aborted || !revalidate()) throw new Error('Сверка больше не действительна.');
+            return () => dispatch({ review });
+          },
+          rejected: activationRejected
         });
         if (signal.aborted || !revalidate()) return;
         if (result.state !== 'active' || result.import_id !== importId) throw new Error('Переключение не подтверждено.');

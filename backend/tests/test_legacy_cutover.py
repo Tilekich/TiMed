@@ -6,7 +6,7 @@ import pytest
 from alembic import command
 from sqlalchemy import text
 
-from test_authentication import ORIGIN
+from test_authentication import ORIGIN, _start_callback
 from test_inventory_api import inventory
 from test_legacy_import import api, approve, fixture_plan, send
 
@@ -136,3 +136,43 @@ def test_cutover_gate_survives_config_removal_and_protects_downgrade(api, local_
     with api.owner.begin() as session:
         session.execute(text("SELECT app.erase_account(:id)"), {"id": api.profile["id"]})
         assert session.scalar(text("SELECT count(*) FROM app.legacy_cutovers")) == 0
+
+
+def test_pending_commands_can_be_resolved_without_applying_stock(api):
+    plan = import_stock(api)
+    batch = api.cabinet_get("/batches").json()["items"][0]
+    committed = api.payload("place.create", name="Synthetic pre-cutover place")
+    assert api.send(committed).status_code == 200
+    sent = api.payload("stock.credit", batch["id"], base_version=batch["version"], quantity="1")
+    enable(api)
+    url = f"/v1/households/{api.household}/commands?resolve_only=true"
+    assert api.client.post(url, headers=api.alice, json=committed).json()["status"] == "applied"
+    cancel = api.client.post(url, headers=api.alice, json=sent)
+    assert cancel.status_code == 409 and cancel.json()["reason"] == "command_not_applied"
+    assert api.client.post(url, headers=api.alice, json=sent).json() == cancel.json()
+    assert api.client.post(url, headers=api.alice, json={**sent, "quantity": "2"}).json()["reason"] == "command_id_conflict"
+    api.register(api.bob)
+    assert api.client.post(url, headers=api.bob, json=sent).status_code == 404
+    api.client.app.state.legacy_cutover_origin = None
+    assert api.send(sent).json() == cancel.json()  # A late arrival cannot apply the retired command.
+    assert api.batch(batch["id"])["balance"] == batch["balance"]
+
+
+def test_unused_review_is_session_bound_but_completed_retry_survives_relogin(api):
+    plan = import_stock(api)
+    enable(api)
+    browser = str(uuid4())
+    token = review(api, plan, browser).json()["review"]
+    fresh = {**api.provider.add("synthetic-new-session", sid="session-fresh"), "Origin": ORIGIN}
+    assert activate(api, token, fresh).json()["detail"] == "cutover_review_changed"
+    web = {"Origin": ORIGIN}
+    params = _start_callback(api.client, api.provider, "/v1/auth/login")
+    assert api.client.get("/v1/auth/callback", params=params).status_code == 303
+    web_token = review(api, plan, browser, web).json()["review"]
+    params = _start_callback(api.client, api.provider, "/v1/auth/login")
+    assert api.client.get("/v1/auth/callback", params=params).status_code == 303
+    # The second Web handle is fresh even when Keycloak still uses the same SSO sid.
+    assert activate(api, web_token, web).json()["detail"] == "cutover_review_changed"
+    assert activate(api, token).status_code == 200
+    assert activate(api, token, fresh).json()["state"] == "active"
+    assert activate(api, web_token, web).json()["state"] == "active"

@@ -4,6 +4,7 @@ const MARKER = 'timed.legacy.cutover.v1';
 
 export function createLegacyFence({ managed, store, locks, newId = () => crypto.randomUUID() }) {
   let release;
+  let acquiring;
   function marker() {
     const raw = store.getItem(MARKER);
     return raw === null ? null : JSON.parse(raw);
@@ -20,18 +21,22 @@ export function createLegacyFence({ managed, store, locks, newId = () => crypto.
   function enter() {
     if (!managed || release) return Promise.resolve(writable());
     if (!locks) return Promise.resolve(false);
-    return new Promise((resolve) => {
-      locks.request(LOCK, { ifAvailable: true }, (lock) => {
-        if (!lock || marker() !== null) return resolve(false);
+    if (acquiring) return acquiring;
+    const attempt = new Promise((resolve) => {
+      void Promise.resolve().then(() => locks.request(LOCK, { ifAvailable: true }, (lock) => {
+        if (acquiring !== attempt || !lock || marker() !== null) return resolve(false);
         return new Promise((finish) => {
           release = finish;
           resolve(true);
         });
-      }).catch(() => resolve(false));
+      })).catch(() => resolve(false));
     });
+    acquiring = attempt;
+    return attempt.finally(() => { if (acquiring === attempt) acquiring = null; });
   }
 
   function leave() {
+    acquiring = null;
     const finish = release;
     release = null;
     finish?.();
@@ -59,7 +64,7 @@ export function createLegacyFence({ managed, store, locks, newId = () => crypto.
     return id;
   }
 
-  async function switchTo(destination, importId, browserId, unchanged, activate) {
+  async function switchTo(destination, importId, browserId, { unchanged, prepare, rejected }) {
     if (!managed || !locks) throw new Error('Этот клиент не поддерживает блокировку локальной записи.');
     return locks.request(LOCK, { ifAvailable: true }, async (lock) => {
       if (!lock) throw new Error('Закройте вкладки с локальной аптечкой и повторите проверку.');
@@ -68,13 +73,18 @@ export function createLegacyFence({ managed, store, locks, newId = () => crypto.
       if (existing && (!matches(existing, destination, importId) || existing.browserId !== browserId || existing.blocked)) {
         throw new Error('Сохранённая блокировка относится к другому переключению.');
       }
+      const dispatch = await prepare();
+      if (!unchanged()) throw new Error('Локальный снимок изменился. Повторите сверку.');
       const { accountId, householdId, cabinetId } = destination;
       const record = { accountId, householdId, cabinetId, importId, browserId };
       // Keep the fence even when the HTTP outcome is uncertain.
       store.setItem(MARKER, JSON.stringify(record));
       if (browser(destination, importId) !== browserId) throw new Error('Не удалось сохранить локальную блокировку.');
       try {
-        return await activate();
+        return await dispatch();
+      } catch (error) {
+        if (!existing && rejected?.(error) && unchanged()) store.removeItem(MARKER);
+        throw error;
       } finally {
         if (!unchanged()) store.setItem(MARKER, JSON.stringify({ ...record, blocked: true }));
       }

@@ -1,5 +1,44 @@
 # TiMed - progress
 
+## 2026-12-24 - stage 5.4, independent review fixes
+
+- Starting HEAD `d00f7638b5bae498a39b7c5671be30b5c0e52775` on
+  `feature/legacy-cutover`. The original FAIL and its evidence are archived
+  in `docs/LEGACY_CUTOVER_REVIEW.md`; `HANDOFF.md` points to a fresh review.
+- H-01: reload managed local state on lock acquisition (including restored
+  pages); `inventory-data.js` compares the raw snapshot before save/reset.
+  Chrome reproduced `2.25 → 1.25` before the fix; the handoff now preserves
+  `2.25`. Dispatching the persisted page lifecycle in Chrome exercised
+  reacquisition (`2.25 → 3.25`); genuine BFCache restoration was not observed.
+- H-02/H-03/M-02: `web-inventory-ui.js`, `migration-preview-ui.js` and
+  `legacy-cutover.js` resolve pending commands, clear private state on 401
+  and gate dispatch before creating a fence. `inventory/routes.py` and
+  `commands.py` serialize result-only recovery, including retirement of an
+  unapplied ID, under the normal group lock and authorization checks.
+  Chrome verified import preflight, read-only recovery, a late retry with
+  no stock change, and logout between review and activation without a new
+  fence or stale private view. A lost HTTP 200 retains the fence; replay,
+  closing/reopening the page and logging in again recovered the same mode.
+- M-01: `auth/routes.py` and `legacy_cutover.py` bind unused reviews to the
+  current session, including distinct Web handles for one Keycloak SSO
+  session. Regression tests failed against the HEAD and then the original
+  sid-only binding. Completed activation remains idempotent after relogin.
+- M-03/L-01: the cutover plan records managed-origin admission checks;
+  `scripts/viewport-audit.mjs` waits for the actual DOM. With a 1.6-second
+  synthetic delay the original audit failed and the fixed audit passed
+  36/36 with no JS errors. All checks use disposable data and services.
+- Final verification: one clean backend run **86/86**, no skips, on fresh
+  PostgreSQL 17.12 databases and Keycloak 26.8.4; Web **73/73** and both
+  sequential Vite builds passed. `database/verify.sql` ended in `ROLLBACK`;
+  `0008 → 0005 → base → 0008` passed on a disposable database. The backend
+  suite also verified the active-cutover downgrade guard and account erasure.
+  Final Chrome HTTPS runs passed H-01, H-02, H-03, M-02, response loss,
+  replay, close/reopen and relogin with unchanged source keys. Gitleaks
+  staged scan and `git diff --check` passed.
+- Next: repeat independent review of the new checkpoint in Draft PR #11,
+  including the recovery transaction and managed-origin admission. No merge,
+  production rollout, retention decision or stage 6 work.
+
 ## 2026-12-24 - stage 5.4, final reconciliation and cutover
 
 - `feature/legacy-cutover` from `129c17230a5b4981c80d247aab776abf940caaa6`.

@@ -1,4 +1,6 @@
+import json
 import time
+from hashlib import sha256
 from secrets import compare_digest
 
 from fastapi import APIRouter, HTTPException, Request, Response
@@ -49,6 +51,12 @@ def request_identity(request: Request, accounts: Accounts, *, writing: bool = Fa
     if writing and handle and request.headers.getlist("origin") != [accounts.oidc.settings.web_origin]:
         raise HTTPException(403, "Invalid origin", headers=_HEADERS)
     return accounts.web_identity(handle)
+
+
+def request_session_binding(request: Request, identity: Identity) -> str:
+    """Distinguish Web sessions even when they share one provider SSO session."""
+    handle = request.cookies.get(_SESSION, "") if _bearer(request) is None else ""
+    return sha256(json.dumps([identity.issuer, identity.session_id, handle]).encode()).hexdigest()
 
 
 def _set_cookie(response: Response, name: str, value: str, max_age: int) -> None:

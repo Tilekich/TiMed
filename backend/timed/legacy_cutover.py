@@ -11,7 +11,7 @@ from fastapi import APIRouter, Request, Response
 from pydantic import StringConstraints, UUID4
 from sqlalchemy import text
 
-from timed.auth.routes import get_accounts
+from timed.auth.routes import get_accounts, request_session_binding
 from timed.inventory.models import Input
 from timed.legacy_import import (
     NO_STORE, UNIT_CODES, Plan, digest, encode, fail, legacy_id, scoped, submit, target_cursor,
@@ -159,6 +159,7 @@ def make_review(request, household_id, cabinet_id, data, identity):
             stamp = {"purpose": "legacy-cutover-v1", "origin": origin, "account": str(scope["owner"]),
                      "household": str(household_id), "cabinet": str(cabinet_id), "import": str(imported.id),
                      "digest": imported.plan_hash, "cursor": target_cursor(session, scope),
+                     "session": request_session_binding(request, identity),
                      "browser": str(data.browser_id), "until": int(time.time()) + 300}
             result["review"] = get_accounts(request).cipher.encrypt(encode(stamp).encode()).decode()
         return result
@@ -184,7 +185,8 @@ def activate(request, household_id, cabinet_id, data, identity):
             if imported.browser_id != browser_id:
                 raise fail(409, "cutover_already_active")
         else:
-            if stamp["until"] <= time.time() or stamp["cursor"] != target_cursor(session, scope):
+            if (stamp.get("session") != request_session_binding(request, identity) or stamp["until"] <= time.time()
+                    or stamp["cursor"] != target_cursor(session, scope)):
                 raise fail(409, "cutover_review_changed")
             if session.scalar(text("""
                 SELECT EXISTS (SELECT FROM sync.commands WHERE household_id=:household AND status='pending')

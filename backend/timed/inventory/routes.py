@@ -50,9 +50,12 @@ def _transaction(request: Request, household_id: UUID, *, writing: bool = False)
                         raise _not_found() from None
                     raise
                 # Use a fresh READ COMMITTED statement after any wait on the ACL lock.
+                accounts.require_active(session, identity, lock=True)
                 if not session.scalar(_ALLOWED, {**params, "writing": True}):
                     raise _not_found()
             yield session
+            if writing:
+                accounts.require_active(session, identity)
     except CommandFailure:
         raise _not_found() from None
     except SQLAlchemyError:
@@ -188,9 +191,13 @@ def movements(request: Request, response: Response, household_id: UUID, cabinet_
     422: {"model": InvalidCommandRequest | CommandResult},
     503: {"model": InventoryError},
 })
-def command(request: Request, response: Response, household_id: UUID, body: InventoryCommand) -> CommandResult:
+def command(request: Request, response: Response, household_id: UUID, body: InventoryCommand,
+            resolve_only: bool = False) -> CommandResult:
     with _transaction(request, household_id, writing=True) as session:
-        if inventory_writer_allowed(request, session, household_id, body.cabinet_id):
+        if resolve_only:
+            require_cabinet(session, household_id, body.cabinet_id)
+            result = execute_command(session, household_id, body, resolve_only=True)
+        elif inventory_writer_allowed(request, session, household_id, body.cabinet_id):
             result = execute_command(session, household_id, body)
         else:
             result = CommandResult(command_id=body.command_id, entity_id=body.entity_id, status="conflict",

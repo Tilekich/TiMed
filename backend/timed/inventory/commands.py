@@ -28,6 +28,7 @@ ERROR_STATUS = {
     "stale_version": 409,
     "insufficient_stock": 409,
     "stock_limit": 409,
+    "command_not_applied": 409,
 }
 
 
@@ -192,7 +193,7 @@ def _apply(session: Session, scope: dict, command: InventoryCommand) -> None:
 
 
 def execute_command(session: Session, household_id: UUID, command: InventoryCommand, *,
-                    expiry_origin: str = "manual") -> CommandResult:
+                    expiry_origin: str = "manual", resolve_only: bool = False) -> CommandResult:
     scope = {"household": household_id, "cabinet": command.cabinet_id,
              "entity": command.entity_id, "command": command.command_id, "expiry_origin": expiry_origin}
     excluded = {"command_id"}
@@ -219,16 +220,19 @@ def execute_command(session: Session, household_id: UUID, command: InventoryComm
         return CommandResult(**identity, status=previous.status, reason=previous.reason,
                              server_version=previous.server_version or None)
 
-    failure = None
-    try:
-        with session.begin_nested():
-            _apply(session, scope, command)
-    except CommandFailure as error:
-        failure = error
-    except IntegrityError as error:
-        if getattr(error.orig, "sqlstate", None) != "23505":
-            raise
-        failure = CommandFailure("entity_conflict")
+    # Retire an unrecorded ID while holding the same group lock as normal commands.
+    # A delayed copy of that request must never apply after we report this outcome.
+    failure = CommandFailure("command_not_applied") if resolve_only else None
+    if not resolve_only:
+        try:
+            with session.begin_nested():
+                _apply(session, scope, command)
+        except CommandFailure as error:
+            failure = error
+        except IntegrityError as error:
+            if getattr(error.orig, "sqlstate", None) != "23505":
+                raise
+            failure = CommandFailure("entity_conflict")
 
     status = "applied"
     if failure is not None:

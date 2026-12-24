@@ -5,6 +5,7 @@ const MODE_KEY = 'timed.web.mode.v1';
 const conflictMessages = {
   stale_version: 'Данные уже изменились. Список обновлён — проверьте запись перед новой командой.',
   insufficient_stock: 'Недостаточно запаса для списания.',
+  command_not_applied: 'Команда не была выполнена и больше не будет применена. При необходимости введите её заново.',
   place_in_use: 'Сначала перенесите все партии из этого места.',
   catalog_not_available: 'Упаковка больше недоступна на выбранном рынке. Выберите другую или введите данные вручную.',
   unknown_unit: 'Выберите доступную единицу.',
@@ -138,6 +139,12 @@ export function createWebInventory({ api, store, ui, cutoverEnabled, fence }) {
     renderEntry();
   }
 
+  function clearIfUnauthorized(error, origin) {
+    if (error.status !== 401 || session !== origin) return false;
+    showFailure(error);
+    return true;
+  }
+
   function openLocal() {
     clear('guest');
     modeHint('guest');
@@ -178,11 +185,11 @@ export function createWebInventory({ api, store, ui, cutoverEnabled, fence }) {
     return true;
   }
 
-  async function submitCommand(fields, errorNode = null) {
+  async function submitCommand(fields, errorNode = null, resolveOnly = false) {
     if (!session || (fields && !session.cabinet) || writing) return;
     const origin = session;
     const browser = origin.cutover.state === 'active' ? fence.browser(destinationFor(origin.profile, origin.cabinet)) : undefined;
-    if (origin.cutover.state !== 'regular' && !browser) {
+    if (origin.cutover.state !== 'regular' && !browser && !resolveOnly) {
       const message = 'Аптечка доступна только для чтения. Завершите безопасное переключение.';
       if (errorNode) errorNode.textContent = message;
       else ui.toast(message);
@@ -192,20 +199,21 @@ export function createWebInventory({ api, store, ui, cutoverEnabled, fence }) {
     let reconciled = false;
     try {
       if (fields) await api.execute(origin.profile, origin.cabinet.id, fields, origin.signal, browser);
-      else await api.retry(origin.profile, origin.signal, browser);
+      else await api.retry(origin.profile, origin.signal, browser, resolveOnly);
       reconciled = true;
       if (!guard.owns(origin.signal)) return;
       commandNotice = '';
       ui.closeSheet();
       await reload(origin);
-      if (guard.owns(origin.signal)) ui.toast('Изменения сохранены');
+      if (guard.owns(origin.signal)) ui.toast(resolveOnly ? 'Сервер подтвердил выполнение команды.' : 'Изменения сохранены');
     } catch (error) {
       if (!guard.owns(origin.signal)) return;
       if (error.reason === 'legacy_cutover_required') {
         await refresh();
         return;
       }
-      if (error.status === 401 || reconciled) {
+      if (clearIfUnauthorized(error, origin)) return;
+      if (reconciled) {
         showFailure(error, reconciled ? 'Команда выполнена. Не удалось обновить список — повторите проверку.' : '');
         return;
       }
@@ -243,6 +251,8 @@ export function createWebInventory({ api, store, ui, cutoverEnabled, fence }) {
     </div>` : ''}${commandNotice || pending ? `<div class="sheet__note" role="status">
       ${E(commandNotice || 'Есть неподтверждённая команда. Проверьте её результат перед другими изменениями.')}
       ${pending && !readOnly ? '<button class="btn btn--ghost btn--sm" type="button" data-action="server-retry">Повторить ту же команду</button>' : ''}
+      ${pending && (cutoverEnabled || readOnly) ? `<button class="btn btn--ghost btn--sm" type="button" data-action="server-resolve">
+        Проверить результат без повтора</button>` : ''}
     </div>` : ''}`;
   }
 
@@ -384,8 +394,7 @@ export function createWebInventory({ api, store, ui, cutoverEnabled, fence }) {
       if (guard.owns(origin.signal) && node.isConnected && reads.get(node) === attempt) render(result);
     } catch (error) {
       if (!guard.owns(origin.signal) || !node.isConnected || reads.get(node) !== attempt) return;
-      if (error.status === 401) showFailure(error);
-      else node.textContent = fail;
+      if (!clearIfUnauthorized(error, origin)) node.textContent = fail;
     }
   }
 
@@ -490,6 +499,7 @@ export function createWebInventory({ api, store, ui, cutoverEnabled, fence }) {
       case 'server-signout': signOut(); break;
       case 'server-refresh': void refresh(); break;
       case 'server-retry': void submitCommand(null); break;
+      case 'server-resolve': void submitCommand(null, null, true); break;
       case 'server-catalog': openCatalog(); break;
       case 'server-catalog-next': if (catalogSearch) searchCatalog(catalogSearch); break;
       case 'server-product': openProduct(data.id, data.market); break;
@@ -538,11 +548,21 @@ export function createWebInventory({ api, store, ui, cutoverEnabled, fence }) {
         origin.profile.personal_household_id !== destination.householdId || origin.cabinet.id !== destination.cabinetId) {
       throw new ApiError(401, 'account_changed');
     }
-    await api.verifyProfile(origin.profile, signal);
-    const result = await action(origin.profile, origin.cabinet.id);
-    await api.verifyProfile(origin.profile, signal);
-    if (session !== origin || signal.aborted) throw new ApiError(401, 'account_changed');
-    return result;
+    try {
+      await api.verifyProfile(origin.profile, signal);
+      if (session !== origin || signal.aborted) throw new ApiError(401, 'account_changed');
+      const result = await action(origin.profile, origin.cabinet.id);
+      await api.verifyProfile(origin.profile, signal);
+      if (session !== origin || signal.aborted) throw new ApiError(401, 'account_changed');
+      return result;
+    } catch (error) {
+      if (!signal.aborted) clearIfUnauthorized(error, origin);
+      throw error;
+    }
+  }
+
+  async function requireNoPending(profile) {
+    if (writing || await api.pending(profile)) throw new ApiError(409, 'pending_inventory_command');
   }
 
   return {
@@ -558,6 +578,7 @@ export function createWebInventory({ api, store, ui, cutoverEnabled, fence }) {
     legacyImport: (destination, signal, operation, body) =>
       withMigrationTarget(destination, signal, async (profile, cabinet) => {
         const origin = session;
+        if (cutoverEnabled && operation === 'commit') await requireNoPending(profile);
         const result = await api.legacyImport(profile, cabinet, operation, body, signal);
         if (cutoverEnabled && ['commit', 'status'].includes(operation)) {
           const updated = await cutoverState(profile, origin.cabinet, signal);
@@ -566,11 +587,21 @@ export function createWebInventory({ api, store, ui, cutoverEnabled, fence }) {
         return result;
       }),
     legacyCutover: (destination, signal, operation, body) =>
+      withMigrationTarget(destination, signal, (profile, cabinet) =>
+        api.legacyCutover(profile, cabinet, operation, body, signal, fence.browser(destination))),
+    prepareCutover: (destination, signal) =>
       withMigrationTarget(destination, signal, async (profile, cabinet) => {
-        if (operation === 'activate' && (writing || await api.pending(profile))) {
-          throw new Error('Сначала завершите или проверьте ранее отправленную команду.');
-        }
-        return api.legacyCutover(profile, cabinet, operation, body, signal, fence.browser(destination));
+        const origin = session;
+        await requireNoPending(profile);
+        return async (body) => {
+          if (session !== origin || signal.aborted) throw new ApiError(401, 'account_changed');
+          try {
+            return await api.legacyCutover(profile, cabinet, 'activate', body, signal, fence.browser(destination));
+          } catch (error) {
+            if (!signal.aborted) clearIfUnauthorized(error, origin);
+            throw error;
+          }
+        };
       }),
     refreshCutover: () => refresh(),
     boot() { if (modeHint() === 'guest') { mode = 'guest'; ui.resumeGuest(); } else void refresh({ notify: true }); },
