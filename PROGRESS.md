@@ -1,5 +1,24 @@
 # TiMed - progress
 
+## 2026-12-24 - stage 5.3 merged on development
+
+- [PR #10](https://github.com/Tilekich/TiMed/pull/10) merged at
+  `3350b7f22668e0d45eef7ce5e062abdfb29f190f` from approved head
+  `6484d5a672cb3735ad7f06f0c255fad3dcff0447`. GitHub reported no
+  conflicts; Vercel and Vercel Preview Comments passed. Local
+  `development` was fast-forwarded to the merge commit.
+- The approved head passed Backend 79/79, Web 64/64, both sequential Vite
+  builds, schema verification and migration rollback, Edge end-to-end
+  and viewport checks, and Gitleaks. Web 64/64 and both sequential Vite
+  builds passed again on `development`. This closeout only changes docs.
+- Recorded production gates: approved finite retention and receipt
+  handling, monitored automatic purge, backup/WAL retention and restore
+  without resurrecting deleted history, and verified production logging.
+  Import remains disabled in production; no retention term was approved.
+- Next: agree the [stage 5.4 plan](docs/LEGACY_CUTOVER_PLAN.md) for final
+  reconciliation and explicit cutover, including the supported old-client
+  write boundary. No stage 5.4 or 6 implementation.
+
 ## 2026-12-24 - PR #10 final review
 
 - Reviewed `b74825ddd0e4b7836e5267743c16714ca7dfcf24`. Fixed destructive
