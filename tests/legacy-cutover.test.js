@@ -84,14 +84,14 @@ test('activation preflight failure does not fence local writes', async () => {
 test('a definitive refusal clears only a fence created by that attempt', async () => {
   const fixture = browserFixture();
   const fence = createLegacyFence({ managed: true, ...fixture });
-  const refuse = new Error('definitive refusal');
-  const denied = { ...activation(() => true, () => { throw refuse; }), rejected: (error) => error === refuse };
-  await assert.rejects(fence.switchTo(target, importId, browserId, denied), /definitive refusal/);
+  const refuse = new ApiError(409, 'cutover_review_changed');
+  const denied = activation(() => true, () => { throw refuse; });
+  await assert.rejects(fence.switchTo(target, importId, browserId, denied), refuse);
   assert.equal(fence.browser(target), undefined);
   await assert.rejects(fence.switchTo(target, importId, browserId, activation(() => true, () => {
     throw new Error('unknown outcome');
   })), /unknown outcome/);
-  await assert.rejects(fence.switchTo(target, importId, browserId, denied), /definitive refusal/);
+  await assert.rejects(fence.switchTo(target, importId, browserId, denied), refuse);
   assert.equal(fence.browser(target), browserId);
 });
 
@@ -176,4 +176,115 @@ test('migration authorization failure clears the displayed server workspace', as
   assert.equal(web.user, null);
   assert.equal(displayed, false);
   assert.equal(web.mode, 'entry');
+});
+
+test('activation responses are reconciled against the current workspace and attempt', async (t) => {
+  const originalDocument = globalThis.document;
+  const originalChannel = globalThis.BroadcastChannel;
+  globalThis.document = { querySelector: () => ({}) };
+  globalThis.BroadcastChannel = undefined;
+  t.after(() => {
+    globalThis.document = originalDocument;
+    globalThis.BroadcastChannel = originalChannel;
+  });
+  const alice = { id: '11111111-1111-4111-8111-111111111111',
+    personal_household_id: '22222222-2222-4222-8222-222222222222', display_name: 'Synthetic A' };
+  const bob = { ...alice, id: '33333333-3333-4333-8333-333333333333', display_name: 'Synthetic B' };
+
+  for (const { name, status = 404, detail = 'personal_cabinet_not_found', retry, late, keep } of [
+    { name: 'account changes after both preflight checks', keep: false },
+    { name: 'a refusal on retry cannot disprove a lost commit', retry: true, keep: true },
+    { name: 'a generic 404 does not establish the outcome', detail: 'Not Found', keep: true },
+    { name: 'session revoked just before POST', status: 401, detail: 'Authentication required', keep: false },
+    { name: 'a late response cannot clear the newer workspace', late: true, keep: true }
+  ]) {
+    await t.test(name, async () => {
+      const fixture = browserFixture();
+      const fence = createLegacyFence({ managed: true, ...fixture });
+      const unchanged = () => fixture.store.getItem('timed.mvp.v2') === 'original fixture';
+      const cabinet = { id: 'cabinet', name: 'Synthetic cabinet' };
+      const pending = { command_id: 'unconfirmed' };
+      let pendingCommand;
+      let current = alice;
+      let displayed;
+      let sheet;
+      let controller;
+      let reads = [];
+      let requestCount = 0;
+      let received;
+      let reply;
+      const arrived = new Promise((resolve) => { received = resolve; });
+      const response = new Promise((resolve) => { reply = resolve; });
+      const api = createServerAdapter({
+        store: { get: async () => pendingCommand, settle: () => assert.fail('must preserve pending commands') },
+        async fetcher(path, { method }) {
+          if (path === '/v1/me') {
+            reads.push(current?.display_name);
+            return current ? Response.json(current) : Response.json({}, { status: 401 });
+          }
+          if (path.endsWith('/legacy-cutover') && method === 'POST') {
+            requestCount += 1;
+            assert.deepEqual(reads, [alice.display_name, alice.display_name]);
+            assert.equal(fence.browser(destination), browserId);
+            if (retry && requestCount === 1) throw new Error('response lost');
+            // The session changes after the last successful /v1/me, when POST is dispatched.
+            current = status === 401 ? null : bob;
+            pendingCommand = pending;
+            received();
+            return late ? response : Response.json({ detail }, { status });
+          }
+          if (path.endsWith('/legacy-cutover')) return Response.json({ state: 'required' });
+          if (path.endsWith('/inventory-units')) return Response.json([]);
+          if (path.includes('/cabinets?')) return Response.json({ items: [cabinet] });
+          return Response.json({ items: [] });
+        }
+      });
+      const web = createWebInventory({
+        api, fence, cutoverEnabled: true, store: fixture.store,
+        ui: {
+          show: () => { displayed = web.user.name; },
+          clear: () => { displayed = sheet = undefined; controller?.abort(); },
+          inert() {}, icon: () => ''
+        }
+      });
+      await web.refreshCutover();
+      const destination = web.migrationTarget();
+      function activate() {
+        reads = [];
+        sheet = { report: 'A’s report', receipt: 'A’s receipt' };
+        controller = new AbortController();
+        return fence.switchTo(destination, importId, browserId, {
+          unchanged,
+          async prepare() {
+            const dispatch = await web.prepareCutover(destination, controller.signal);
+            return () => dispatch({ review: 'review-token' });
+          }
+        });
+      }
+
+      assert.equal(displayed, alice.display_name);
+      if (retry) await assert.rejects(activate(), { status: 0, uncertain: true });
+      const activationResult = activate();
+      if (late) {
+        await arrived;
+        await web.refreshCutover();
+        reply(Response.json({ detail }, { status }));
+        await assert.rejects(activationResult, { status: 0, uncertain: true });
+        assert.equal(displayed, bob.display_name);
+        assert.equal(web.mode, 'server');
+      } else {
+        await assert.rejects(activationResult, { status, reason: detail });
+        assert.deepEqual(reads, status === 401
+          ? [alice.display_name, alice.display_name] : [alice.display_name, alice.display_name, bob.display_name]);
+        assert.equal(displayed, undefined);
+        assert.equal(web.user, null);
+        assert.equal(web.mode, 'entry');
+      }
+      assert.equal(controller.signal.aborted, true);
+      assert.equal(sheet, undefined);
+      assert.equal(fence.browser(destination), keep ? browserId : undefined);
+      assert.equal(pendingCommand, pending);
+      assert.ok(unchanged());
+    });
+  }
 });

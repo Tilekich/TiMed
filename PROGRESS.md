@@ -1,5 +1,38 @@
 # TiMed - progress
 
+## 2026-12-24 - stage 5.4, R-01 (H-03 and M-02)
+
+- Starting HEAD `e65e0a191d63cf860631fac10076389f98ff932b` on
+  `feature/legacy-cutover`. The repeat independent FAIL and the five
+  closed findings are recorded in `docs/LEGACY_CUTOVER_REVIEW.md`.
+- `js/web-inventory-ui.js` rechecks the active account after a cutover
+  POST returns 404. The existing workspace cleanup clears the private
+  report, receipt and profile and aborts view requests. Pending
+  operation records are preserved. Late replies cannot clear a newer
+  workspace.
+- `js/legacy-cutover.js` now classifies the original activation response.
+  Only an explicit API refusal can remove a marker created by that
+  attempt. Generic 404s and network failures are uncertain; a refusal
+  on retry cannot remove the marker of a previous attempt.
+  `js/migration-preview-ui.js` delegates that decision to the fence.
+- `tests/legacy-cutover.test.js` reproduces the change of account after
+  both `/v1/me` preflights. It failed on the starting code. Web **79/79**
+  now passes, including a retry after response loss, an unclassified 404,
+  revocation at dispatch, and a late response after workspace refresh.
+- Both Vite builds passed; Chrome viewport **36/36**, no JS errors.
+  Chrome HTTPS with disposable PostgreSQL and Keycloak verified the
+  first 404 removes its marker and clears account A; a 404 after a lost
+  committed response preserves the marker and recovers when A returns.
+  A late 404 leaves the refreshed account B workspace intact. Revocation,
+  replay, close/reopen and relogin also passed. Original keys were unchanged.
+- Backend **86/86**, no skips (351.47 s) on disposable PostgreSQL and
+  Keycloak. `database/verify.sql` passed (`ROLLBACK`); Alembic
+  `0008 → 0005 → base → 0008` passed on a separate disposable database.
+  Gitleaks staged scan and `git diff --check` passed for the fix.
+- Next: independently review R-01 and response-loss recovery in
+  [Draft PR #11](https://github.com/Tilekich/TiMed/pull/11). `HANDOFF.md`
+  points to the review. No merge, production rollout, or stage 6 work.
+
 ## 2026-12-24 - stage 5.4, independent review fixes
 
 - Starting HEAD `d00f7638b5bae498a39b7c5671be30b5c0e52775` on

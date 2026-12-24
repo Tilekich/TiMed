@@ -598,7 +598,15 @@ export function createWebInventory({ api, store, ui, cutoverEnabled, fence }) {
           try {
             return await api.legacyCutover(profile, cabinet, 'activate', body, signal, fence.browser(destination));
           } catch (error) {
-            if (!signal.aborted) clearIfUnauthorized(error, origin);
+            if (!signal.aborted && session === origin && !clearIfUnauthorized(error, origin) && error.status === 404) {
+              // The cabinet may have disappeared, or the POST may have used a different account's cookie.
+              try {
+                await api.verifyProfile(profile, signal);
+              } catch (sessionError) {
+                if (!signal.aborted && session === origin) showFailure(sessionError);
+              }
+            }
+            // Keep the POST outcome separate from the follow-up session check.
             throw error;
           }
         };

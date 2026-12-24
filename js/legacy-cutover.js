@@ -2,6 +2,15 @@
 const LOCK = 'timed.legacy.writer.v1';
 const MARKER = 'timed.legacy.cutover.v1';
 
+function activationRejected(error) {
+  // These API replies are produced before activation or after transaction rollback.
+  return (error.status === 401 && error.reason === 'Authentication required') ||
+    (error.status === 404 && error.reason === 'personal_cabinet_not_found') ||
+    (error.status === 409 && [
+      'unmanaged_cutover_origin', 'cutover_review_invalid', 'cutover_review_changed', 'cutover_pending_command'
+    ].includes(error.reason));
+}
+
 export function createLegacyFence({ managed, store, locks, newId = () => crypto.randomUUID() }) {
   let release;
   let acquiring;
@@ -64,7 +73,7 @@ export function createLegacyFence({ managed, store, locks, newId = () => crypto.
     return id;
   }
 
-  async function switchTo(destination, importId, browserId, { unchanged, prepare, rejected }) {
+  async function switchTo(destination, importId, browserId, { unchanged, prepare }) {
     if (!managed || !locks) throw new Error('Этот клиент не поддерживает блокировку локальной записи.');
     return locks.request(LOCK, { ifAvailable: true }, async (lock) => {
       if (!lock) throw new Error('Закройте вкладки с локальной аптечкой и повторите проверку.');
@@ -77,13 +86,16 @@ export function createLegacyFence({ managed, store, locks, newId = () => crypto.
       if (!unchanged()) throw new Error('Локальный снимок изменился. Повторите сверку.');
       const { accountId, householdId, cabinetId } = destination;
       const record = { accountId, householdId, cabinetId, importId, browserId };
+      const serialized = JSON.stringify(record);
       // Keep the fence even when the HTTP outcome is uncertain.
-      store.setItem(MARKER, JSON.stringify(record));
+      store.setItem(MARKER, serialized);
       if (browser(destination, importId) !== browserId) throw new Error('Не удалось сохранить локальную блокировку.');
       try {
         return await dispatch();
       } catch (error) {
-        if (!existing && rejected?.(error) && unchanged()) store.removeItem(MARKER);
+        if (!existing && activationRejected(error) && unchanged() && store.getItem(MARKER) === serialized) {
+          store.removeItem(MARKER);
+        }
         throw error;
       } finally {
         if (!unchanged()) store.setItem(MARKER, JSON.stringify({ ...record, blocked: true }));

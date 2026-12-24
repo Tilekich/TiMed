@@ -110,12 +110,6 @@ const cutoverErrors = {
   pending_inventory_command: importErrors.pending_inventory_command
 };
 
-function activationRejected(error) {
-  return error.status === 401 || (error.status === 409 && [
-    'unmanaged_cutover_origin', 'cutover_review_invalid', 'cutover_review_changed', 'cutover_pending_command'
-  ].includes(error.reason));
-}
-
 function finalReport(result, report) {
   const fields = {
     missing: 'запись отсутствует', extra: 'лишние записи', count: 'не совпадает количество',
@@ -431,8 +425,7 @@ export function createMigrationPreview({
             const dispatch = await prepareCutover(current, signal);
             if (signal.aborted || !revalidate()) throw new Error('Сверка больше не действительна.');
             return () => dispatch({ review });
-          },
-          rejected: activationRejected
+          }
         });
         if (signal.aborted || !revalidate()) return;
         if (result.state !== 'active' || result.import_id !== importId) throw new Error('Переключение не подтверждено.');
