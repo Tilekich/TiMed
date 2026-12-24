@@ -1,5 +1,21 @@
 # TiMed - progress
 
+## 2026-12-24 - stage 5.1 merged on development
+
+- [PR #8](https://github.com/Tilekich/TiMed/pull/8) was merged into
+  `development` at `b753df653977e54c83e76e7bbcf59a85baae46c9` from
+  approved head `b334417`. GitHub reported no conflicts, successful
+  Vercel preview checks and no configured required checks for this merge.
+- The merged Web adapter is opt-in. Guest data and the legacy storage
+  keys remain separate from server inventory. Pending commands survive
+  tab closure and are replayed only under the verified owner. Final review
+  passed backend 61/61, Web 55/55, both Vite builds, isolated browser
+  verification and Gitleaks. No real catalog was published.
+- This closeout updates only `PROGRESS.md` and `HANDOFF.md`. Stage 5.2
+  is planned, not started: one selected local profile, a verified local
+  backup and a read-only reconciliation report. No import or activation
+  of server writes from legacy data in that preparatory step.
+
 ## 2026-12-24 - stage 5.1 final review
 
 - Reviewed [PR #8](https://github.com/Tilekich/TiMed/pull/8) at `45affd4`
