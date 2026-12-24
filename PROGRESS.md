@@ -1,5 +1,25 @@
 # TiMed - progress
 
+## 2026-12-24 - stage 5 complete on development
+
+- [PR #11](https://github.com/Tilekich/TiMed/pull/11) merged into
+  `development` as `0b56710232156c631f4de3c99555636cf2fb3321` from the
+  approved HEAD `6eb39b8191a19661c24aead850cfda3fe037698c`. GitHub checks
+  `Vercel` and `Vercel Preview Comments` passed. The merge commit has the
+  approved HEAD as its second parent and exactly the same tree as that HEAD.
+- Final [independent review](docs/LEGACY_CUTOVER_REVIEW.md#итоговое-независимое-ревью-6eb39b8):
+  PASS, all seven findings closed; H-03 and marker recovery confirmed.
+  After syncing local `development`, an archive of the merge commit passed
+  Web **86/86** and both Vite builds (default local and server with cutover
+  enabled only for the build). The prior backend **86/86** and targeted
+  **38/38** were not rerun; the merge did not change the reviewed server tree.
+- Closure recorded in `HANDOFF.md`, `docs/DEVELOPMENT_ROADMAP.md`, and
+  `docs/LEGACY_CUTOVER_REVIEW.md`. Genuine BFCache restoration remains
+  unverified. Cutover is off by default and requires a documented managed
+  HTTPS origin. All production release checks and archive-retention
+  requirements remain open as documented. No changes to `main`, production
+  or real data. Stage 6 has not started and awaits separate authorization.
+
 ## 2026-12-24 - stage 5.4, R-02 (H-03)
 
 - Starting HEAD `fe583e1d1485dc4853bef5d9b49cda62c68d688a` on
