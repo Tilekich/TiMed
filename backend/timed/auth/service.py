@@ -1,5 +1,7 @@
 import re
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from hashlib import sha256
 from secrets import token_urlsafe
@@ -88,10 +90,15 @@ class Accounts:
             raise InvalidIdentity() from None
         return self.oidc.introspect(token, web=True)
 
-    def profile(self, identity: Identity, *, provision: bool = False) -> Profile:
+    @contextmanager
+    def transaction(self, identity: Identity, *, provision: bool = False) -> Iterator[Session]:
         with self.database.transaction() as session:
             account_id = self._account(session, identity, provision=provision)
             self.database.bind_actor(session, account_id)
+            yield session
+
+    def profile(self, identity: Identity, *, provision: bool = False) -> Profile:
+        with self.transaction(identity, provision=provision) as session:
             row = session.execute(text("""
                 SELECT p.account_id AS id, p.display_name, h.id AS personal_household_id
                 FROM app.profiles p JOIN app.households h ON h.personal_owner = p.account_id

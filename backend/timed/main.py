@@ -11,6 +11,7 @@ from timed.catalog import router as catalog_router
 from timed.config import Settings
 from timed.db import Database
 from timed.health import router as health_router
+from timed.inventory.routes import router as inventory_router
 
 
 def create_app(
@@ -49,6 +50,7 @@ def create_app(
     app.include_router(health_router)
     app.include_router(auth_router)
     app.include_router(catalog_router)
+    app.include_router(inventory_router)
     app.add_exception_handler(InvalidIdentity, invalid_identity_response)
     app.add_exception_handler(ProviderUnavailable, unavailable_response)
     return app

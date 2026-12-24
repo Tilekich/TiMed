@@ -1,6 +1,35 @@
-# TiMed — progress
+# TiMed - progress
 
-## 2026-12-22 — stage 4.2, catalog API
+## 2026-12-24 - stage 4.3, inventory API
+
+- `feature/inventory-api` starts from `development@5e9c801` (PR #6).
+  Added read endpoints for cabinets, places, medications, batches, balances
+  and movement history, plus commands for place management, batch creation,
+  relocation/expiry updates, credits and debits. A new item and its first
+  batch are atomic. Expiry is explicitly entered; catalog selection checks
+  the released projection and does not fill expiry.
+- Reused the existing group/batch locks, OIDC transaction actor, RLS,
+  version checks, command outcomes and append-only ledger. Revision
+  `0006_inventory_api` only adds the narrow place update grants, catalog
+  eligibility function and `pack` reference unit. No direct balance writes.
+- PostgreSQL 17.12 and local Keycloak: 54/54 tests, including all 45
+  baseline tests and nine inventory cases. Coverage includes concurrent
+  credits/debits and retries, rollback on a deferred failure, negative
+  stock prevention, catalog admission, browser origin and membership
+  revocation while a writer is blocked. `database/verify.sql` passed
+  with rollback; Alembic downgraded to `0005`, reapplied `0006` and
+  downgraded to `base` on a separate disposable database. Web 46/46 and
+  Vite build passed. Gitleaks found no secrets in staged changes.
+  All inventory/catalog fixtures were synthetic.
+- Changed `backend/timed/inventory/`, auth route/service and app router
+  wiring, `backend/tests/test_inventory_api.py`, the Alembic revision,
+  [inventory API contract](docs/INVENTORY_API.md), architecture, roadmap
+  and handoff. Frontend and `main` are unchanged. GitHub CLI has no
+  authenticated session here. Next: open and review the 4.3 PR from the
+  local branch when authenticated; wait for approval before merge and
+  for a separate assignment before stage 5.
+
+## 2026-12-22 - stage 4.2, catalog API
 
 PR #5 was conflict-free and merged at `42d39b1` after 17 PostgreSQL
 normalization/staging/restore tests, 46 Web tests, Vite and a clean
