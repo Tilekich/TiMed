@@ -1,5 +1,22 @@
 # TiMed - progress
 
+## 2026-12-24 - stage 5.2 merged on development
+
+- [PR #9](https://github.com/Tilekich/TiMed/pull/9) merged from approved
+  head `89c90209b6894840881be5931014668eba6671d8` at
+  `61d125f1b0420e26eb717acd5e0b5d5c01df63ef`. GitHub reported no
+  conflicts; Vercel and Vercel Preview Comments passed. Local
+  `development` was fast-forwarded to the merge commit.
+- Reviewed head had Backend 61/61, Web 62/62, both sequential Vite
+  builds, 36 Edge viewport scenarios, authenticated GET-only browser
+  reconciliation, and Gitleaks green. Web 62/62 and both sequential
+  builds passed again on `development`. No application code changed
+  in this closeout.
+- Closeout changes: `PROGRESS.md`, `HANDOFF.md` and the detailed
+  plan in `docs/DATA_MIGRATION_PLAN.md`. Next: approve the import
+  contract, first-release constraints, and archive retention policy
+  before implementing 5.3. No import or archive was run.
+
 ## 2026-12-24 - PR #9 final review
 
 - Reviewed `d3570ea26a526ce0cacd1022718000ecf607b54d` on
