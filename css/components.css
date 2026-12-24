@@ -1073,6 +1073,7 @@
   line-height: 1.45;
 }
 .sheet__note strong { color: var(--ink); }
+.migration-report { overflow-wrap: anywhere; }
 
 /* Form controls */
 .field { display: block; min-width: 0; margin-top: 13px; }

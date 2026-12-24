@@ -1,5 +1,34 @@
 # TiMed - progress
 
+## 2026-12-24 - stage 5.2, backup and migration preview
+
+- `feature/migration-preview` is based on `development` and
+  `origin/development` at `62c63e1c419a437458f1e08de74a12f51658138e`.
+- Implemented read-only source selection, a verified profile export,
+  validation before legacy normalization, and opt-in GET-only personal
+  cabinet reconciliation. Changes are in `js/migration-preview.js`,
+  `js/migration-preview-ui.js`, the existing app, Web adapter and
+  sheet CSS, `tests/migration-preview.test.js`, and migration docs.
+  Local, backup and guest sources stay separate. Missing expiry and
+  unknown precision are reported; ambiguous records are not repaired.
+- Backend 61/61 on isolated PostgreSQL and Keycloak. The first run
+  needed `OPENSSL_CONF` pointing to the existing OpenSSL configuration.
+  Schema verification and Alembic rollback also passed. Web 61/61
+  and both Vite builds passed; the builds were run sequentially after
+  concurrent runs hit a Windows lock on the shared OCR asset.
+- Edge at 320 px in both Vite modes verified profile and guest
+  isolation, damaged JSON, escaped data, real JSON download/checksum,
+  repeatability, cross-tab invalidation and byte-preserved localStorage.
+  The HTTPS run with live Keycloak/FastAPI/PostgreSQL canceled an
+  in-flight comparison and completed the retry. All 11 API requests
+  during the authenticated comparison scenario were GET. The existing
+  viewport audit passed from 320 to 1440 px; physical devices were
+  not tested.
+- Gitleaks and `git diff --check` passed on the staged changes.
+  Next: open a PR into `development` for review. No import,
+  archive creation or catalog release was run. Stage 5.3 requires
+  separate approval.
+
 ## 2026-12-24 - stage 5.1 merged on development
 
 - [PR #8](https://github.com/Tilekich/TiMed/pull/8) was merged into
