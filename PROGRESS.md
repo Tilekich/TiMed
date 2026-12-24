@@ -1,5 +1,48 @@
 # TiMed - progress
 
+## 2026-12-24 - PR #10 final review
+
+- Reviewed `b74825ddd0e4b7836e5267743c16714ca7dfcf24`. Fixed destructive
+  downgrade on a populated import schema, added authenticated bounded
+  streaming and admission limits, stricter JSON validation, fixed-hour
+  retention and bounded physical purging. The existing privacy role can
+  purge expired history without schema-owner credentials. Account erasure
+  now removes the private history and receipt instead of tripping a FK.
+  Retention terms remain a proposal.
+- Final Backend 79/79 on disposable PostgreSQL/Keycloak. `database/verify.sql`
+  and rollback to `0005_catalog_api` and `base` passed. Regressions cover
+  a refused populated downgrade and an empty downgrade that preserves
+  stock. Web 64/64, both sequential Vite builds and Gitleaks passed.
+- Edge HTTPS verified an exact fractional opening, response loss and retry,
+  receipt recovery in a new session after closing the tab, archive deletion
+  and byte-preserved localStorage. Existing local preview and 36 viewport
+  scenarios passed.
+- Verdict: PASS after fixes. Next: owner reviews the updated PR, separately
+  agrees retention, purge monitoring and backup handling before enabling.
+  No production changes, merge, stage 5.4 or stage 6 work.
+
+## 2026-12-24 - stage 5.3, transactional legacy import
+
+- `feature/legacy-import` started from `885a157d25b22788fba29ce778c795b4d259f246`.
+- Added revision `0007_legacy_import`, API and Web confirmation flow.
+  Used the existing inventory transaction/ACL lock, rechecked revocation
+  after lock acquisition, verified inventory and opening movements in the
+  transaction, and added an immutable receipt plus owner-only expiring
+  archive. Receipt uniqueness is one successful import per account.
+- First targeted PostgreSQL run: 7/7. Added transactional read-back,
+  target-cursor binding and fault/expiry regressions. Final PostgreSQL and
+  Keycloak suite 73/73; schema verification and Alembic rollback to
+  `0005_catalog_api` and `base` passed in disposable databases. Web
+  64/64 and both sequential Vite builds passed. Gitleaks found no leaks.
+- Edge HTTPS exercised consent, explicit month precision, loss of the
+  response after commit, replay, archive read and deletion, and unchanged
+  localStorage. Two batches produced one exact fractional `opening`.
+  Local preview and 36 viewport scenarios passed; no physical devices used.
+- Documented API/body limits and separately proposed retention terms.
+  Import is disabled by default and a plan with history requires an
+  explicit finite retention setting. Next: PR review and retention
+  decision; no production import, catalog publication or 5.4/6 work.
+
 ## 2026-12-24 - stage 5.2 merged on development
 
 - [PR #9](https://github.com/Tilekich/TiMed/pull/9) merged from approved

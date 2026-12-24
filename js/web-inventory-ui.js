@@ -502,6 +502,19 @@ export function createWebInventory({ api, store, ui }) {
     } else if (data === 'session-changed') void refresh();
   };
 
+  async function withMigrationTarget(destination, signal, action) {
+    const origin = session;
+    if (!origin?.cabinet || origin.profile.id !== destination.accountId ||
+        origin.profile.personal_household_id !== destination.householdId || origin.cabinet.id !== destination.cabinetId) {
+      throw new ApiError(401, 'account_changed');
+    }
+    await api.verifyProfile(origin.profile, signal);
+    const result = await action(origin.profile, origin.cabinet.id);
+    await api.verifyProfile(origin.profile, signal);
+    if (session !== origin || signal.aborted) throw new ApiError(401, 'account_changed');
+    return result;
+  }
+
   return {
     get mode() { return mode; },
     get user() { return session?.user || null; },
@@ -513,18 +526,10 @@ export function createWebInventory({ api, store, ui }) {
         cabinet: cabinet.name, cabinetId: cabinet.id
       };
     },
-    async readMigrationTarget(destination, signal) {
-      const origin = session;
-      if (!origin?.cabinet || origin.profile.id !== destination.accountId ||
-          origin.profile.personal_household_id !== destination.householdId || origin.cabinet.id !== destination.cabinetId) {
-        throw new ApiError(401, 'account_changed');
-      }
-      await api.verifyProfile(origin.profile, signal);
-      const inventory = await api.inventory(origin.profile, origin.cabinet.id, signal);
-      await api.verifyProfile(origin.profile, signal);
-      if (session !== origin || signal.aborted) throw new ApiError(401, 'account_changed');
-      return inventory;
-    },
+    readMigrationTarget: (destination, signal) =>
+      withMigrationTarget(destination, signal, (profile, cabinet) => api.inventory(profile, cabinet, signal)),
+    legacyImport: (destination, signal, operation, body) =>
+      withMigrationTarget(destination, signal, (profile, cabinet) => api.legacyImport(profile, cabinet, operation, body, signal)),
     boot() { if (modeHint() === 'guest') { mode = 'guest'; ui.resumeGuest(); } else void refresh({ notify: true }); },
     pagehide() { if (mode !== 'guest') { clear('checking'); renderEntry(''); } },
     pageshow() { if (mode !== 'guest') void refresh(); },
