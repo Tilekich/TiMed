@@ -25,8 +25,10 @@ import { TABS, updateTabbar } from './navigation.js';
 const $ = (selector, root = document) => root.querySelector(selector);
 const $$ = (selector, root = document) => Array.from(root.querySelectorAll(selector));
 const E = escapeHtml;
-const ICON = (name, className = '') =>
-  `<svg class="icon ${className}" aria-hidden="true"><use href="#i-${name}"></use></svg>`;
+const ICON = (name, className = '') => {
+  const icon = typeof name === 'string' && /^[a-z0-9-]+$/.test(name) ? name : 'box';
+  return `<svg class="icon ${E(className)}" aria-hidden="true"><use href="#i-${icon}"></use></svg>`;
+};
 
 /* ============================================================
    Storage / data model

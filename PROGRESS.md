@@ -1,5 +1,24 @@
 # TiMed - progress
 
+## 2026-12-24 - PR #9 final review
+
+- Reviewed `d3570ea26a526ce0cacd1022718000ecf607b54d` on
+  `feature/migration-preview`. Hardened downloaded backup validation,
+  limited service metadata in backup and report, bounded reconciliation
+  to the displayed personal cabinet, refreshed repaired sources, and
+  guarded existing place icon rendering on the path to the preview.
+- Backend 61/61, schema verification and Alembic rollback passed in
+  isolation. Web 62/62, both Vite builds (sequential), Gitleaks,
+  `git diff --check`, and 36 Edge viewport scenarios passed.
+- Edge with real Keycloak/FastAPI/PostgreSQL verified retry after
+  cancellation and invalidation during a local-source or account
+  change. All 22 API requests in the comparison scenario were GET.
+  Local and server-mode checks confirmed unchanged source keys and a
+  readable downloaded backup. One browser test run overlapped a Vite
+  hot reload; the rerun on stable sources passed.
+- Review verdict: PASS on the corrected PR head. Next: repository
+  owner decides on merge. No import or stage 5.3 work.
+
 ## 2026-12-24 - stage 5.2, backup and migration preview
 
 - `feature/migration-preview` is based on `development` and

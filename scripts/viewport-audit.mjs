@@ -51,11 +51,13 @@ try {
   await new Promise((resolve) => setTimeout(resolve, 800));
   await evaluate(`localStorage.setItem('timed.mvp.v2', JSON.stringify({version:3,session:'audit',users:[{
     id:'audit',name:'Проверка',email:'audit@example.invalid',guest:true,onboarded:true,role:'student',goal:'places',
-    places:[{id:'p',name:'Шкаф',icon:'box',tone:'teal'}],
+    places:[{id:'p',name:'Шкаф',icon:'invalid legacy icon',tone:'teal'}],
     meds:[{id:'m',name:'Тестовый препарат',qty:2,unit:'шт.',exp:'2030-12-31',placeId:'p'}],
     reminders:[],purchases:[],intakes:[] }]}))`);
   await send('Page.reload', { ignoreCache: true });
   await new Promise((resolve) => setTimeout(resolve, 800));
+  const legacyIcon = await evaluate(`document.querySelector('.places-mini__icon use')?.getAttribute('href')`);
+  if (legacyIcon !== '#i-box') throw Error('An invalid legacy place icon must use the fallback');
   const results = [];
   for (const width of [320, 375, 390, 430, 768, 1440]) {
     await send('Emulation.setDeviceMetricsOverride', { width, height: 900, deviceScaleFactor: 1, mobile: width < 768 });

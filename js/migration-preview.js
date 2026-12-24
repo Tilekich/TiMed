@@ -1,6 +1,7 @@
 import { STORAGE_KEY, BACKUP_KEY, SCHEMA_VERSION } from './storage.js';
 import { GUEST_DATA_KEY, stockAmount } from './inventory-data.js';
 import { UNITS } from './medications.js';
+import { PLACE_BLUEPRINTS, PLACE_TONES } from './places.js';
 import { monthEnd, validDate } from './utils.js';
 
 export const MIGRATION_SOURCES = [
@@ -11,6 +12,7 @@ export const MIGRATION_SOURCES = [
 
 const FORMAT = 'timed.profile-backup';
 const VERSION = 1;
+const PLACE_ICONS = new Set([...PLACE_BLUEPRINTS.map(({ icon }) => icon), 'droplet', 'box']);
 const FIELDS = {
   places: ['id', 'name', 'icon', 'tone'],
   meds: ['id', 'name', 'qty', 'unit', 'exp', 'expiryPrecision', 'barcode', 'placeId', 'place', 'addedAt'],
@@ -31,12 +33,12 @@ const fingerprint = (value) => typeof value === 'string' && /^[0-9a-f]{64}$/.tes
 
 // JSON.parse keeps only the last copy of a repeated property. Reject the entire
 // document in that case so the earlier value can never silently disappear.
-function strictJSON(raw, keepQuantityText = false) {
+function strictJSON(raw, { source = false } = {}) {
   const parsed = JSON.parse(raw);
   const stack = [];
   const parts = [];
   let cursor = 0;
-  let quantityField = false;
+  let preserveNumber = false;
   const tokens = /"(?:[^"\\]|\\.)*"(\s*:)?|[{},\[\]]|(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)/gs;
   for (const { 0: token, 1: keySuffix, 2: number, index } of raw.matchAll(tokens)) {
     if (token === '{') stack.push(new Set());
@@ -47,15 +49,17 @@ function strictJSON(raw, keepQuantityText = false) {
       const key = JSON.parse(token.slice(0, -keySuffix.length));
       if (keys.has(key)) throw new SyntaxError('Repeated JSON property');
       keys.add(key);
-      quantityField = keepQuantityText && (key === 'qty' || key === 'dose');
+      preserveNumber = source && (key === 'qty' || key === 'dose' || (key === 'version' && stack.length === 1));
       continue;
-    } else if (quantityField && number && String(Number(number)) !== number) {
-      // A noncanonical literal can lose precision in JSON.parse. Preserve its
-      // spelling so the normal decimal checks can review it without rounding.
-      parts.push(raw.slice(cursor, index), JSON.stringify(number));
-      cursor = index + number.length;
+    } else if (number && String(Number(number)) !== number) {
+      if (!source) throw new SyntaxError('Noncanonical number in backup');
+      if (preserveNumber) {
+        // Preserve the spelling for validation without rounding.
+        parts.push(raw.slice(cursor, index), JSON.stringify(number));
+        cursor = index + number.length;
+      }
     }
-    quantityField = false;
+    preserveNumber = false;
   }
   return parts.length ? JSON.parse(parts.join('') + raw.slice(cursor)) : parsed;
 }
@@ -66,7 +70,7 @@ export function readMigrationSource(store, key) {
   if (raw === null) return { key, raw, profiles: [] };
   let data;
   try {
-    data = strictJSON(raw, true);
+    data = strictJSON(raw, { source: true });
   } catch {
     throw new Error('Не удалось прочитать JSON источника: повреждённые данные или повторяющиеся ключи.');
   }
@@ -167,8 +171,16 @@ export function previewProfile(source, index) {
     if (Object.hasOwn(row, field) && !instant(row[field])) issue(`${path}.${field}`, 'Некорректная отметка времени.');
   }
 
+  function checkMetadata(row, field, path) {
+    if (Object.hasOwn(row, field) && !metadataAllowed(field, row[field])) {
+      issue(`${path}.${field}`, 'Неизвестное служебное значение.');
+    }
+  }
+
   checkRows('places', (row, path) => {
     if (!text(row.name)) issue(`${path}.name`, 'Нет названия места.');
+    checkMetadata(row, 'icon', path);
+    checkMetadata(row, 'tone', path);
   });
   checkRows('meds', (row, path) => {
     if (!text(row.name)) issue(`${path}.name`, 'Нет названия партии.');
@@ -199,9 +211,10 @@ export function previewProfile(source, index) {
   checkRows('purchases', (row, path) => {
     reference(`${path}.medId`, row.medId, 'meds');
     if (!date(row.date)) issue(`${path}.date`, 'Некорректная дата покупки.');
-    quantity(`${path}.qty`, row.qty);
+    quantity(`${path}.qty`, row.qty, true);
     unit(`${path}.unit`, row.unit);
     optionalInstant(row, 'at', path);
+    checkMetadata(row, 'kind', path);
   });
   const remindersById = new Map(rows.reminders.filter((row) => counts.reminders.get(row?.id) === 1)
     .map((row) => [row.id, row.medId ?? row.med]));
@@ -216,10 +229,16 @@ export function previewProfile(source, index) {
     }
     optionalInstant(row, 'at', path);
   });
+  const barcodeCounts = new Map();
+  for (const row of rows.confirmedBarcodes) {
+    if (text(row?.barcode)) barcodeCounts.set(row.barcode, (barcodeCounts.get(row.barcode) ?? 0) + 1);
+  }
   checkRows('confirmedBarcodes', (row, path) => {
     if (!text(row.barcode)) issue(`${path}.barcode`, 'Нет строки кода.');
+    else if (barcodeCounts.get(row.barcode) !== 1) issue(`${path}.barcode`, 'Привязка штрихкода повторяется.');
     if (!text(row.name)) issue(`${path}.name`, 'Нет названия привязки.');
     unit(`${path}.unit`, row.unit);
+    checkMetadata(row, 'source', path);
   }, false);
 
   const receipts = user.settings?.fiscalReceipts;
@@ -236,23 +255,43 @@ export function previewProfile(source, index) {
   // the batch identifier is unambiguous. Other problems stay visible per row.
   const counted = rows.meds.filter((row) => counts.meds.get(row?.id) === 1 && UNITS.includes(row.unit));
   const totals = totalsByUnit(counted);
+  const clean = exportProfile(user);
   return {
-    places: rows.places, batches: rows.meds, reminders: rows.reminders,
-    archive: { purchases: rows.purchases, intakes: rows.intakes, confirmedBarcodes: rows.confirmedBarcodes, fiscalReceipts: receiptRows },
+    places: clean.places ?? [], batches: clean.meds ?? [], reminders: clean.reminders ?? [],
+    archive: {
+      purchases: clean.purchases ?? [], intakes: clean.intakes ?? [],
+      confirmedBarcodes: clean.confirmedBarcodes ?? [], fiscalReceipts: clean.settings?.fiscalReceipts ?? []
+    },
     totals, countedBatches: counted.filter((row) => asAmount(row.qty) !== null).length, errors, notes
   };
 }
 
-const scalar = (value) => value === null || ['string', 'boolean'].includes(typeof value) || Number.isFinite(value);
+function metadataAllowed(field, value) {
+  switch (field) {
+    case 'icon': return PLACE_ICONS.has(value);
+    case 'tone': return PLACE_TONES.includes(value);
+    case 'kind': return value === 'purchase' || value === 'refill';
+    case 'source': return value === 'user-confirmed';
+    case 'expiryPrecision': return [null, 'unknown', 'day', 'month'].includes(value);
+    default: return true;
+  }
+}
+
+function exportable(field, value) {
+  if (!metadataAllowed(field, value)) return false;
+  if (field === 'guest') return typeof value === 'boolean';
+  if (field === 'qty' || field === 'dose') return value === null || typeof value === 'string' || Number.isFinite(value);
+  return value === null || typeof value === 'string';
+}
 
 function exportProfile(user) {
-  const profile = Object.fromEntries(['id', 'guest'].filter((field) => scalar(user[field])).map((field) => [field, user[field]]));
+  const profile = Object.fromEntries(['id', 'guest'].filter((field) => exportable(field, user[field])).map((field) => [field, user[field]]));
   for (const [field, allowed] of Object.entries(FIELDS)) {
     if (!Array.isArray(user[field])) continue;
     profile[field] = user[field].map((row) => {
       if (field === 'places' && typeof row === 'string') return row;
       if (!object(row)) return null;
-      return Object.fromEntries(allowed.filter((key) => scalar(row[key])).map((key) => [key, row[key]]));
+      return Object.fromEntries(allowed.filter((key) => exportable(key, row[key])).map((key) => [key, row[key]]));
     });
   }
   if (Array.isArray(user.settings?.fiscalReceipts)) {
@@ -269,7 +308,8 @@ async function checksum(payload) {
 export async function verifyMigrationBackup(blob) {
   let file;
   try {
-    file = strictJSON(await blob.text());
+    const raw = new TextDecoder('utf-8', { fatal: true }).decode(await blob.arrayBuffer());
+    file = strictJSON(raw);
   } catch {
     throw new Error('Резервная копия не читается как JSON.');
   }

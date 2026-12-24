@@ -11,6 +11,7 @@ export const migrationEntry = '<button class="btn btn--ghost" type="button" data
 
 function localReport(report) {
   const issues = (rows) => rows.map(({ path, message }) => `<code>${E(path)}</code> — ${E(message)}`);
+  const invalid = new Set(report.errors.map(({ path }) => path));
   const placeNames = new Map();
   for (const place of report.places) {
     if (typeof place?.id === 'string') {
@@ -27,11 +28,12 @@ function localReport(report) {
     ${section('Ошибки', issues(report.errors))}
     ${section('Замечания', issues(report.notes))}
     ${section('Места', report.places.map((place) => show(place?.name ?? place) + ` [${show(place?.id)}]`))}
-    ${section('Отдельные партии', report.batches.map((batch) =>
+    ${section('Отдельные партии', report.batches.map((batch, offset) =>
       `${show(batch?.name)} [${show(batch?.id)}] · ${show(batch?.qty)} ${show(batch?.unit)} ·
        место: ${show(placeNames.get(batch?.placeId))} [${show(batch?.placeId)}] ·
        ${typeof batch?.place === 'string' ? `старое имя места: ${show(batch.place)} · ` : ''}
-       срок: ${show(batch?.exp, 'не указан')} · штрихкод: ${show(batch?.barcode)}`))}
+       срок: ${show(batch?.exp, invalid.has(`meds[${offset + 1}].exp`) ? 'некорректное значение' : 'не указан')} ·
+       штрихкод: ${show(batch?.barcode)}`))}
     ${section('Напоминания', report.reminders.map((row) =>
       `${show(row?.id)} · партия ${show(row?.medId ?? row?.med)} · ${show(row?.time)} · доза ${show(row?.dose)}`))}
     <h3>Записи для будущего архива</h3>
@@ -56,15 +58,21 @@ export function createMigrationPreview({ store, openSheet, sheetHead, target, re
   const $ = (id) => document.getElementById(id);
   let source;
   let controller;
+  let destination;
 
-  function clear() {
+  function clearSource() {
     controller?.abort();
     controller = null;
     source = null;
   }
 
+  function clear() {
+    clearSource();
+    destination = null;
+  }
+
   function load(message = '') {
-    clear();
+    clearSource();
     const profile = $('migration-profile');
     const status = $('migration-status');
     const sourceKey = $('migration-source').value;
@@ -86,7 +94,7 @@ export function createMigrationPreview({ store, openSheet, sheetHead, target, re
   function revalidate() {
     if (!source?.key) return true;
     try {
-      if (store.getItem(source.key) === source.raw) return true;
+      if ($('migration-source').value === source.key && store.getItem(source.key) === source.raw) return true;
     } catch {
       // Denied access is treated as an unreadable snapshot.
     }
@@ -95,7 +103,7 @@ export function createMigrationPreview({ store, openSheet, sheetHead, target, re
   }
 
   function open() {
-    const destination = target();
+    const confirmedCabinet = target();
     openSheet(`
       ${sheetHead('Резервная копия и сверка', 'Выберите источник и один профиль на этом устройстве')}
       <label class="field"><span class="field__label">Источник</span>
@@ -109,12 +117,13 @@ export function createMigrationPreview({ store, openSheet, sheetHead, target, re
       </div>
       <p id="migration-status" class="form-hint" role="status"></p>
       <div id="migration-output" class="migration-report"></div>
-      ${destination ? `<p class="sheet__note">Цель: личная аптечка «${E(destination.cabinet)}» · аккаунт «${E(destination.account)}».</p>` : ''}
-      <button id="migration-target" class="btn btn--ghost" type="button" data-action="migration-target"${destination ? '' : ' hidden'}>
+      ${confirmedCabinet ? `<p class="sheet__note">Цель: личная аптечка «${E(confirmedCabinet.cabinet)}» · аккаунт «${E(confirmedCabinet.account)}».</p>` : ''}
+      <button id="migration-target" class="btn btn--ghost" type="button" data-action="migration-target"${confirmedCabinet ? '' : ' hidden'}>
         Подтвердить цель и сверить только чтением
       </button>
       <div id="migration-target-output" class="migration-report"></div>
     `);
+    destination = confirmedCabinet;
     load();
   }
 
@@ -158,7 +167,7 @@ export function createMigrationPreview({ store, openSheet, sheetHead, target, re
         $('migration-target').disabled = true;
         output.innerHTML = localReport(previewProfile(source, index));
         status.textContent = 'Локальная сверка завершена.';
-        $('migration-target').disabled = !target();
+        $('migration-target').disabled = !destination;
       } else if (action === 'migration-backup') {
         if (!globalThis.crypto?.subtle) throw new Error('Для проверки копии откройте этот источник по HTTPS или на localhost.');
         status.textContent = 'Проверяем читаемость и целостность копии…';
@@ -167,7 +176,6 @@ export function createMigrationPreview({ store, openSheet, sheetHead, target, re
         download(blob);
         status.textContent = 'Копия проверена и передана браузеру для скачивания.';
       } else {
-        const destination = target();
         if (!destination || !output.hasChildNodes()) return;
         targetOutput.replaceChildren();
         status.textContent = 'Читаем личную серверную аптечку…';
@@ -186,7 +194,9 @@ export function createMigrationPreview({ store, openSheet, sheetHead, target, re
   return {
     open, clear, change, revalidate,
     storageChanged(event) {
-      if (event.storageArea === localStorage && source && (event.key === null || event.key === source.key)) {
+      const selector = $('migration-source');
+      if (event.storageArea === localStorage && selector?.closest('.sheet.is-open') &&
+          (event.key === null || event.key === selector.value)) {
         load('Источник изменился. Выберите профиль и запустите сверку заново.');
       }
     },

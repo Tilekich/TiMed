@@ -508,11 +508,15 @@ export function createWebInventory({ api, store, ui }) {
     migrationTarget() {
       if (!session?.cabinet) return null;
       const { profile, cabinet } = session;
-      return { account: profile.display_name, accountId: profile.id, cabinet: cabinet.name, cabinetId: cabinet.id };
+      return {
+        account: profile.display_name, accountId: profile.id, householdId: profile.personal_household_id,
+        cabinet: cabinet.name, cabinetId: cabinet.id
+      };
     },
     async readMigrationTarget(destination, signal) {
       const origin = session;
-      if (!origin?.cabinet || origin.profile.id !== destination.accountId || origin.cabinet.id !== destination.cabinetId) {
+      if (!origin?.cabinet || origin.profile.id !== destination.accountId ||
+          origin.profile.personal_household_id !== destination.householdId || origin.cabinet.id !== destination.cabinetId) {
         throw new ApiError(401, 'account_changed');
       }
       await api.verifyProfile(origin.profile, signal);
