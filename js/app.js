@@ -2,6 +2,7 @@
 import { freshState, normalizeUser } from './storage.js';
 import { createLocalAdapter, createServerAdapter } from './inventory-data.js';
 import { createWebInventory, expiryLabel } from './web-inventory-ui.js';
+import { createMigrationPreview, migrationEntry } from './migration-preview-ui.js';
 import { monthEnd, escapeHtml, uid, pad, dateKey, addDays, daysLeft,
   fmtExpiry, fmtShortDate, todayLabel, greeting, plural, lostDaysText } from './utils.js';
 import { barcodePrefill } from './catalog.js';
@@ -24,8 +25,10 @@ import { TABS, updateTabbar } from './navigation.js';
 const $ = (selector, root = document) => root.querySelector(selector);
 const $$ = (selector, root = document) => Array.from(root.querySelectorAll(selector));
 const E = escapeHtml;
-const ICON = (name, className = '') =>
-  `<svg class="icon ${className}" aria-hidden="true"><use href="#i-${name}"></use></svg>`;
+const ICON = (name, className = '') => {
+  const icon = typeof name === 'string' && /^[a-z0-9-]+$/.test(name) ? name : 'box';
+  return `<svg class="icon ${E(className)}" aria-hidden="true"><use href="#i-${icon}"></use></svg>`;
+};
 
 /* ============================================================
    Storage / data model
@@ -73,9 +76,14 @@ const web = webEnabled ? createWebInventory({
   api: createServerAdapter(), store: tabStore,
   ui: {
     clear: clearWorkspace, inert: setAppInert, show: showApp, render: renderView, resumeGuest: guestLogin,
-    openPlace: openAddPlace, openSheet, closeSheet, sheetHead, icon: ICON, toast
+    openPlace: openAddPlace, openSheet, closeSheet, sheetHead, icon: ICON, toast, migrationEntry
   }
 }) : null;
+const migration = createMigrationPreview({
+  store: localStore, openSheet, sheetHead,
+  target: () => web?.migrationTarget(),
+  readTarget: (destination, signal) => web.readMigrationTarget(destination, signal)
+});
 
 function loadState() {
   try {
@@ -98,6 +106,7 @@ function save() {
       current.intakes = current.intakes.filter((entry) => entry.date >= cutoff);
     }
     local.save(state);
+    migration.revalidate();
     lastSavedState = JSON.stringify(state);
     return true;
   } catch (error) {
@@ -118,6 +127,7 @@ function localWorkspace() {
 }
 
 function clearWorkspace() {
+  migration.clear();
   stopScanner();
   cleanupReceipt();
   clearTimeout(sheetHideTimer);
@@ -166,6 +176,7 @@ function sheetHead(title, subtitle = '') {
 }
 
 function openSheet(bodyHtml) {
+  migration.clear();
   const root = $('#sheet-root');
   if (!root) return;
   if (!root.contains(document.activeElement)) lastFocusedElement = document.activeElement;
@@ -201,6 +212,7 @@ function openSheet(bodyHtml) {
 }
 
 function closeSheet(restoreFocus = true) {
+  migration.clear();
   const root = $('#sheet-root');
   const sheet = root ? root.querySelector('.sheet') : null;
   if (!root || !sheet) return;
@@ -615,6 +627,7 @@ function renderMore(user) {
 
     <div class="menu">
       <p class="menu__label">Данные и доступ</p>
+      ${migrationMenu()}
       <button class="menu-item" type="button" data-action="open-journal">
         <span class="menu-item__icon">${ICON('book')}</span>
         <span class="menu-item__body"><b>Журнал покупок</b><small>Покупки и пополнения запасов</small></span>
@@ -659,12 +672,21 @@ function renderServerToday() {
     </div>`;
 }
 
+function migrationMenu() {
+  return `<button class="menu-item" type="button" data-action="migration-open">
+    <span class="menu-item__icon">${ICON('book')}</span>
+    <span class="menu-item__body"><b>Резервная копия и сверка</b><small>Проверка локальных данных перед переносом</small></span>
+    ${ICON('chevron-right')}</button>`;
+}
+
 function renderServerProfile(user) {
   return `<header class="page-head"><p class="page-head__eyebrow">Ещё</p><h1>Профиль</h1></header>
     <section class="profile-card in"><div class="profile-top"><span class="avatar-lg">${E(initials(user.name))}</span>
       <div><h1>${E(user.name)}</h1><p class="profile-card__mail">Серверная аптечка</p>
         <span class="profile-badge">Аккаунт TiMed</span></div></div></section>
-    <div class="menu"><p class="menu__label">Аккаунт</p>
+    <div class="menu"><p class="menu__label">Данные и доступ</p>
+      ${migrationMenu()}
+      <p class="menu__label">Аккаунт</p>
       <button class="menu-item" type="button" data-action="server-refresh">
         <span class="menu-item__icon">${ICON('kit')}</span><span class="menu-item__body"><b>Обновить аптечку</b></span></button>
       <button class="menu-item" type="button" data-action="server-signout">
@@ -1279,6 +1301,7 @@ function renderAuth() {
         <button class="btn btn--ghost" type="button" data-action="auth-guest">
           ${ICON('leaf')} Продолжить как гость
         </button>
+        ${migrationEntry}
       </div>
 
       <p class="auth__note">
@@ -2148,6 +2171,7 @@ document.addEventListener('visibilitychange', () => {
   if (document.hidden && photoCamera) stopReceiptCamera();
 });
 window.addEventListener('pagehide', () => {
+  if ($('#migration-source')) closeSheet(false);
   web?.pagehide();
   stopScanner();
   stopReceiptCamera();
@@ -2156,13 +2180,16 @@ window.addEventListener('pagehide', () => {
 window.addEventListener('pageshow', (event) => { if (event.persisted) web?.pageshow(); });
 document.addEventListener('visibilitychange', () => {
   web?.visibility(document.hidden);
+  if (!document.hidden) migration.revalidate();
 });
+window.addEventListener('storage', (event) => migration.storageChanged(event));
 
 /* ============================================================
    Event handling
    ============================================================ */
 function handleAction(action, element) {
   const data = element.dataset;
+  if (migration.action(action)) return;
   if (web?.action(action, data)) return;
   switch (action) {
     case 'tab':
@@ -2498,6 +2525,7 @@ document.addEventListener('input', (event) => {
 });
 
 document.addEventListener('change', (event) => {
+  if (migration.change(event.target)) return;
   if (web?.change(event.target)) return;
   if (event.target.id === 'onb-demo' && onboarding) {
     onboarding.demo = event.target.checked;
@@ -2564,7 +2592,7 @@ document.addEventListener('keydown', (event) => {
   if (event.key === 'Tab') {
     const panel = scanner && !scanner.hidden ? scanner : $('#sheet-root .sheet.is-open .sheet__panel');
     if (!panel) return;
-    const focusable = $$('button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [href]', panel)
+    const focusable = $$('button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), summary, [href]', panel)
       .filter((node) => node.offsetParent !== null);
     if (!focusable.length) return;
     const first = focusable[0];

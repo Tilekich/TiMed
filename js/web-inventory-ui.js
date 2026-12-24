@@ -77,6 +77,7 @@ export function createWebInventory({ api, store, ui }) {
             <div class="auth__divider">или</div>
             <button class="btn btn--ghost" type="button" data-action="auth-guest">${ui.icon('leaf')} Продолжить как гость</button>
           `}
+          ${busy ? '' : ui.migrationEntry}
         </div>
         <p class="auth__note">${ui.icon('lock')}<span>Для аккаунта используется защищённый вход. Гостевая аптечка, расписание и чеки работают отдельно на устройстве.</span></p>
       </div>`;
@@ -504,6 +505,26 @@ export function createWebInventory({ api, store, ui }) {
   return {
     get mode() { return mode; },
     get user() { return session?.user || null; },
+    migrationTarget() {
+      if (!session?.cabinet) return null;
+      const { profile, cabinet } = session;
+      return {
+        account: profile.display_name, accountId: profile.id, householdId: profile.personal_household_id,
+        cabinet: cabinet.name, cabinetId: cabinet.id
+      };
+    },
+    async readMigrationTarget(destination, signal) {
+      const origin = session;
+      if (!origin?.cabinet || origin.profile.id !== destination.accountId ||
+          origin.profile.personal_household_id !== destination.householdId || origin.cabinet.id !== destination.cabinetId) {
+        throw new ApiError(401, 'account_changed');
+      }
+      await api.verifyProfile(origin.profile, signal);
+      const inventory = await api.inventory(origin.profile, origin.cabinet.id, signal);
+      await api.verifyProfile(origin.profile, signal);
+      if (session !== origin || signal.aborted) throw new ApiError(401, 'account_changed');
+      return inventory;
+    },
     boot() { if (modeHint() === 'guest') { mode = 'guest'; ui.resumeGuest(); } else void refresh({ notify: true }); },
     pagehide() { if (mode !== 'guest') { clear('checking'); renderEntry(''); } },
     pageshow() { if (mode !== 'guest') void refresh(); },
