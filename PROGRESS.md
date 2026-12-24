@@ -7,16 +7,17 @@
   subsequent movements, `0008_legacy_cutover`, and an explicit
   browser-bound cutover. Browser writes use Web Locks and a separate
   durable fence; inventory mutations honor cutover under the group lock.
-- Focused Backend 4/4 passed before adding the active-downgrade and
-  account-erasure regression. Web 68/68, both sequential Vite builds and
-  36 viewport scenarios passed.
+- Final Backend 84/84 on disposable PostgreSQL/Keycloak, including the
+  active-downgrade and account-erasure regressions. `database/verify.sql`
+  and Alembic rollback to `0005_catalog_api` and `base` passed. Web 68/68,
+  both sequential Vite builds, 36 viewport scenarios and Gitleaks passed.
 - Edge HTTPS with real PostgreSQL and Keycloak: exact opening balance,
   a live guest writer blocked cutover, a lost switch response was
   replayed, a fresh login recovered server mode, and legacy keys
   stayed byte-for-byte unchanged.
-- The full PostgreSQL/Keycloak rerun is in progress at this checkpoint.
-  Next: record its result and review the managed-origin deployment
-  boundary before merge. No production flags, retention decision or
+- [Draft PR #11](https://github.com/Tilekich/TiMed/pull/11) is the review
+  checkpoint. Next: independent review, especially the managed-origin
+  deployment boundary. No production flags, retention decision or
   stage 6 work.
 
 ## 2026-12-24 - stage 5.3 merged on development
