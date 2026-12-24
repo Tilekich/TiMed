@@ -112,6 +112,37 @@ def test_registration_is_atomic_and_profiles_use_rls_on_same_connection(authenti
         assert connection.scalar(text("SELECT count(*) FROM app.members WHERE role='owner'")) == 2
 
 
+def test_web_app_return_path_after_browser_login_and_logout(local_postgresql):
+    owner, alembic, settings = local_postgresql
+    command.upgrade(alembic, "head")
+    try:
+        provider = SyntheticProvider()
+        config = AuthSettings(issuer=ISSUER, web_origin=ORIGIN, web_app_path="/timed/",
+                              web_client_secret="synthetic-test-secret", session_key=Fernet.generate_key().decode())
+        app = create_app(settings.model_copy(update={"auth_enabled": True}), auth_settings=config,
+                         oidc_transport=httpx2.MockTransport(provider))
+        with TestClient(app, base_url=ORIGIN, follow_redirects=False) as client:
+            assert client.get("/v1/me").status_code == 401
+            params = _start_callback(client, provider, "/v1/auth/register")
+            result = client.get("/v1/auth/callback", params=params)
+            assert result.status_code == 303 and result.headers["location"] == "/timed/"
+            assert client.get("/v1/me").status_code == 200
+            result = client.post("/v1/auth/logout", headers={"Origin": ORIGIN})
+            assert result.status_code == 303 and urlsplit(result.headers["location"]).hostname == "127.0.0.1"
+            returned = client.get("/v1/auth/signed-out?next=https://example.invalid/")
+            assert returned.status_code == 303 and returned.headers["location"] == "/timed/"
+            assert client.get("/v1/me").status_code == 401
+    finally:
+        command.downgrade(alembic, "base")
+
+
+@pytest.mark.parametrize("path", ["//example.invalid/", "/../", "/%2fexample.invalid/", "https://example.invalid/"])
+def test_web_app_return_path_cannot_redirect_to_another_origin(path):
+    with pytest.raises(ValueError, match="same-origin Web directory"):
+        AuthSettings(issuer=ISSUER, web_origin=ORIGIN, web_app_path=path,
+                     web_client_secret="synthetic-test-secret", session_key=Fernet.generate_key().decode())
+
+
 def test_logout_revokes_provider_session_and_disabled_account_cannot_rejoin(authentication):
     client, provider, owner = authentication
     first = provider.add("synthetic-first")

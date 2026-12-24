@@ -1,5 +1,54 @@
 # TiMed - progress
 
+## 2026-12-24 - stage 5.1 final review
+
+- Reviewed [PR #8](https://github.com/Tilekich/TiMed/pull/8) at `45affd4`
+  against `development@74a2743`. The original tab-local command record
+  could be lost on close or logout, and separate tabs could reserve
+  different UUIDs for overlapping attempts.
+- Pending commands now reserve a single IndexedDB slot atomically per
+  account and household before sending. A terminal server acknowledgement
+  settles only the matching UUID; logout and account changes do not discard
+  unresolved work. The verified owner can retry from a reopened tab.
+  Added regression tests for concurrent reservations, stale responses and
+  definitive request validation; verified identity again before presenting
+  inventory or movement history.
+- Added explicit guards for local-only mutations in server mode and an
+  explanatory note in the read-only name field. Backend 61/61 on
+  PostgreSQL and Keycloak; schema verification and Alembic rollback
+  passed. Web 55/55 and both Vite builds passed. Edge end-to-end verified
+  replay from a new tab without a duplicate movement, cookie flags,
+  escaped display names, account isolation, version conflicts, outage and
+  intact legacy storage. Gitleaks found no secrets. Next: await separate
+  approval to merge. Stage 5.2 has not started.
+
+## 2026-12-24 - stage 5.1, Web API adapter
+
+- `feature/web-api-adapter` starts from `development@74a2743`. The
+  existing Vite UI uses the local or server adapter in
+  `js/inventory-data.js`. The explicitly enabled Web server mode adds
+  OIDC login/registration/logout, personal inventory and catalog search,
+  batches, places, expiry, stock movements and movement history.
+- Browser sessions use HttpOnly cookies. Account changes clear the older
+  view and invalidate in-flight reads. A pending command is stored for
+  its account and household in the current tab and can be retried with
+  the same UUID and body after a lost reply; conflicts require a fresh
+  read and explicit action. Server failures do not select local storage.
+- The separate guest workspace in the enabled build does not change the
+  existing `timed.mvp.v2` or backup. The default local-only build remains
+  available. Schedule and receipts stay local; legacy transfer and the
+  private history archive are deferred.
+- Added adapter/auth regression tests and the
+  [configuration and verification guide](docs/WEB_API_ADAPTER.md).
+  Backend 61/61 on PostgreSQL 17.12 and Keycloak, including schema check
+  with rollback and migration rollback/re-apply. Web 52/52 and both Vite
+  build modes passed. Isolated Edge + Vite + FastAPI + PostgreSQL +
+  Keycloak verified guest inventory and receipt UI, actual registration
+  and logout/login, account separation, catalog selection, exact expiry,
+  stock and history, a lost reply followed by retry after reload, version
+  conflict and outage. Gitleaks found no secrets in the changes.
+  See the handoff for the boundary with stage 5.2.
+
 ## 2026-12-24 - stage 4 complete on development
 
 - [PR #7](https://github.com/Tilekich/TiMed/pull/7) was merged into

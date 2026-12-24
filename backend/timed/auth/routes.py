@@ -94,7 +94,7 @@ def callback(request: Request) -> Response:
     ):
         raise InvalidIdentity()
     handle, expires_at = accounts.finish_web_flow(state, code)
-    response = RedirectResponse("/v1/me", status_code=303, headers=_HEADERS)
+    response = RedirectResponse(accounts.oidc.settings.web_app_path or "/v1/me", status_code=303, headers=_HEADERS)
     _delete_cookie(response, _FLOW)
     _set_cookie(response, _SESSION, handle, max(0, int(expires_at - time.time())))
     return response
@@ -135,5 +135,7 @@ def logout(request: Request) -> Response:
 
 
 @router.get("/auth/signed-out", status_code=204)
-def signed_out() -> Response:
-    return Response(status_code=204, headers=_HEADERS)
+def signed_out(request: Request) -> Response:
+    accounts = request.app.state.accounts
+    path = accounts.oidc.settings.web_app_path if accounts is not None else None
+    return RedirectResponse(path, status_code=303, headers=_HEADERS) if path else Response(status_code=204, headers=_HEADERS)

@@ -1,13 +1,13 @@
 'use strict';
-import { readState, writeState, STORAGE_KEY, BACKUP_KEY, freshState, normalizeUser } from './storage.js';
+import { freshState, normalizeUser } from './storage.js';
+import { createLocalAdapter, createServerAdapter } from './inventory-data.js';
+import { createWebInventory, expiryLabel } from './web-inventory-ui.js';
 import { monthEnd, escapeHtml, uid, pad, dateKey, addDays, daysLeft,
   fmtExpiry, fmtShortDate, todayLabel, greeting, plural, lostDaysText } from './utils.js';
 import { barcodePrefill } from './catalog.js';
 import { validateMedication, filterMedications, UNITS, LOW_STOCK, EXPIRY_WINDOW,
-  statusOf, expiringMeds, lowStockMeds, sortMeds, seedDemo,
-  saveMedication, adjustQuantity, removeMedication } from './medications.js';
-import { validatePlace, canDeletePlace, makePlaces, placeOf,
-  upsertPlace, removePlace } from './places.js';
+  statusOf, expiringMeds, lowStockMeds, sortMeds, seedDemo } from './medications.js';
+import { validatePlace, canDeletePlace, makePlaces, placeOf } from './places.js';
 import { intakeChange, sortedReminders, isTaken, takenToday, addReminder,
   removeReminder as removeReminderRecord } from './schedule.js';
 import { startBarcode, decodeBarcodeFile, gs1Fields } from './barcode.js';
@@ -21,12 +21,6 @@ import { hashPassword, findLocalProfile, createLocalProfile, ROLES, GOALS, roleB
   firstName, initials } from './profile.js';
 import { TABS, updateTabbar } from './navigation.js';
 
-/* ============================================================
-   TiMed MVP — локальный трекер домашней аптечки
-   Все данные хранятся в localStorage. Пароль хешируется
-   учебным (не криптографическим) способом — это демо-версия.
-   ============================================================ */
-
 const $ = (selector, root = document) => root.querySelector(selector);
 const $$ = (selector, root = document) => Array.from(root.querySelectorAll(selector));
 const E = escapeHtml;
@@ -37,6 +31,17 @@ const ICON = (name, className = '') =>
    Storage / data model
    ============================================================ */
 let storageUnavailable = false;
+const webEnabled = import.meta.env.VITE_TIMED_WEB_API === '1';
+const localStore = {
+  getItem: (key) => localStorage.getItem(key),
+  setItem: (key, value) => localStorage.setItem(key, value),
+  removeItem: (key) => localStorage.removeItem(key)
+};
+const tabStore = {
+  getItem: (key) => sessionStorage.getItem(key),
+  setItem: (key, value) => sessionStorage.setItem(key, value)
+};
+const local = createLocalAdapter(localStore, { separateGuest: webEnabled });
 let state = loadState();
 let lastSavedState = JSON.stringify(state);
 let currentTab = 'today';
@@ -64,10 +69,17 @@ let receiptPendingRows = [];
 let receiptJob = null;
 let fiscalReceipt = null;
 let photoCamera = null;
+const web = webEnabled ? createWebInventory({
+  api: createServerAdapter(), store: tabStore,
+  ui: {
+    clear: clearWorkspace, inert: setAppInert, show: showApp, render: renderView, resumeGuest: guestLogin,
+    openPlace: openAddPlace, openSheet, closeSheet, sheetHead, icon: ICON, toast
+  }
+}) : null;
 
 function loadState() {
   try {
-    return readState();
+    return local.load();
   } catch (error) {
     console.warn('TiMed: не удалось прочитать данные', error);
     // Never replace corrupt/inaccessible data with a successful write on this page load.
@@ -77,6 +89,7 @@ function loadState() {
 }
 
 function save() {
+  if (!localWorkspace()) throw new Error('Local writes are only available in guest mode');
   try {
     if (storageUnavailable) throw new Error('Existing local data could not be read');
     const current = me();
@@ -84,7 +97,7 @@ function save() {
       const cutoff = dateKey(addDays(new Date(), -120));
       current.intakes = current.intakes.filter((entry) => entry.date >= cutoff);
     }
-    writeState(state);
+    local.save(state);
     lastSavedState = JSON.stringify(state);
     return true;
   } catch (error) {
@@ -96,7 +109,32 @@ function save() {
 }
 
 function me() {
+  if (web && web.mode !== 'guest') return web.user;
   return state.users.find((user) => user.id === state.session) || null;
+}
+
+function localWorkspace() {
+  return !web || web.mode === 'guest';
+}
+
+function clearWorkspace() {
+  stopScanner();
+  cleanupReceipt();
+  clearTimeout(sheetHideTimer);
+  clearTimeout(toastTimer);
+  onboarding = null;
+  currentTab = 'kit';
+  kitFilter = 'all';
+  kitQuery = '';
+  lastFocusedElement = null;
+  editingMedId = pendingPlaceId = null;
+  for (const selector of ['#view', '#sheet-root', '#onboarding', '#toast']) {
+    $(selector).replaceChildren();
+  }
+  $('#sheet-root').hidden = true;
+  $('#onboarding').hidden = true;
+  $('#toast').classList.remove('is-visible');
+  setAppInert(true);
 }
 
 function createUser({ name, email, password, guest = false }) {
@@ -206,10 +244,12 @@ function renderView() {
   const user = me();
   if (!view || !user) return;
 
+  const server = web?.user === user;
   if (currentTab === 'kit') view.innerHTML = renderKit(user);
   else if (currentTab === 'places') view.innerHTML = renderPlaces(user);
-  else if (currentTab === 'more') view.innerHTML = renderMore(user);
-  else view.innerHTML = renderToday(user);
+  else if (currentTab === 'more') view.innerHTML = server ? renderServerProfile(user) : renderMore(user);
+  else view.innerHTML = server ? renderServerToday() : renderToday(user);
+  if (server) view.insertAdjacentHTML('afterbegin', web.banner());
 
   view.scrollTop = 0;
   view.classList.remove('is-entering');
@@ -356,6 +396,7 @@ function renderToday(user) {
 
 /* ------------------------- Kit ------------------------- */
 function renderKit(user) {
+  const server = web?.user === user;
   if (!user.meds.length) {
     return `
       <header class="page-head">
@@ -371,9 +412,10 @@ function renderKit(user) {
       <div class="empty in">
         <span class="empty__leaf">${ICON('leaf')}</span>
         <h3>Аптечка пока пустая</h3>
-        <p>Добавьте первое лекарство или загрузите примеры — так проще познакомиться с TiMed.</p>
+        <p>${server ? 'Добавьте первое лекарство, указав место хранения.' : 'Добавьте первое лекарство или загрузите примеры — так проще познакомиться с TiMed.'}</p>
         <button class="btn btn--primary" type="button" data-action="add-med">Добавить лекарство</button>
-        <button class="btn btn--ghost" type="button" data-action="seed-demo">Загрузить примеры</button>
+        ${server ? '<button class="btn btn--ghost" type="button" data-action="server-catalog">Поиск в каталоге</button>'
+          : '<button class="btn btn--ghost" type="button" data-action="seed-demo">Загрузить примеры</button>'}
       </div>
     `;
   }
@@ -397,7 +439,9 @@ function renderKit(user) {
         <div>
           <p class="page-head__eyebrow">Коллекция</p>
           <h1>Аптечка</h1>
-          <p class="page-head__sub"><strong>${user.meds.length}</strong> ${plural(user.meds.length, 'препарат', 'препарата', 'препаратов')} · ${expiringMeds(user).length} ${plural(expiringMeds(user).length, 'истекает', 'истекают', 'истекают')}</p>
+          <p class="page-head__sub">${server
+            ? `<strong>${user.items.length}</strong> ${plural(user.items.length, 'лекарство', 'лекарства', 'лекарств')} · ${user.meds.length} ${plural(user.meds.length, 'партия', 'партии', 'партий')}`
+            : `<strong>${user.meds.length}</strong> ${plural(user.meds.length, 'препарат', 'препарата', 'препаратов')} · ${expiringMeds(user).length} ${plural(expiringMeds(user).length, 'истекает', 'истекают', 'истекают')}`}</p>
         </div>
         <button class="icon-btn" type="button" data-action="add-med" aria-label="Добавить лекарство">${ICON('plus')}</button>
       </div>
@@ -411,6 +455,7 @@ function renderKit(user) {
         ${ICON('x')}
       </button>
     </div>
+    ${server ? '<button class="btn btn--ghost btn--sm" type="button" data-action="server-catalog">Поиск в каталоге</button>' : ''}
 
     <div class="filters" role="group" aria-label="Фильтр лекарств">
       ${['all', 'soon', 'low'].map((key) => `
@@ -467,8 +512,8 @@ function renderKitList(user) {
             ${tagFor(med)}
           </div>
           <div class="med-card__meta">
-            <span>${ICON('pill')}${med.qty} ${E(med.unit)}</span>
-            <span>${ICON('calendar')}до ${E(fmtExpiry(med.exp))}</span>
+            <span>${ICON('pill')}${E(med.qty)} ${E(med.unit)}</span>
+            <span>${ICON('calendar')}${med.exp ? 'до ' : ''}${E(expiryLabel(med))}</span>
           </div>
           <div class="med-card__foot">
             <span class="med-card__place">${ICON('pin')}${E(place ? place.name : 'Без места')}</span>
@@ -605,6 +650,30 @@ function renderMore(user) {
   `;
 }
 
+function renderServerToday() {
+  return `<header class="page-head"><p class="page-head__eyebrow">TiMed</p><h1>Сегодня</h1>
+    <p class="page-head__sub">Серверная аптечка</p></header>
+    <div class="empty in"><span class="empty__leaf">${ICON('calendar')}</span><h3>Расписание работает локально</h3>
+      <p>Расписание и чеки доступны отдельно в гостевом режиме. Они не изменяют серверные остатки.</p>
+      <button class="btn btn--primary" type="button" data-action="go-kit">Открыть аптечку</button>
+    </div>`;
+}
+
+function renderServerProfile(user) {
+  return `<header class="page-head"><p class="page-head__eyebrow">Ещё</p><h1>Профиль</h1></header>
+    <section class="profile-card in"><div class="profile-top"><span class="avatar-lg">${E(initials(user.name))}</span>
+      <div><h1>${E(user.name)}</h1><p class="profile-card__mail">Серверная аптечка</p>
+        <span class="profile-badge">Аккаунт TiMed</span></div></div></section>
+    <div class="menu"><p class="menu__label">Аккаунт</p>
+      <button class="menu-item" type="button" data-action="server-refresh">
+        <span class="menu-item__icon">${ICON('kit')}</span><span class="menu-item__body"><b>Обновить аптечку</b></span></button>
+      <button class="menu-item" type="button" data-action="server-signout">
+        <span class="menu-item__icon">${ICON('logout')}</span>
+        <span class="menu-item__body"><b>Выйти / сменить аккаунт</b><small>Завершить защищённую сессию</small></span>
+        ${ICON('chevron-right')}</button></div>
+    <p class="profile-footer">Чеки и расписание остаются в гостевом режиме.</p>`;
+}
+
 /* ============================================================
    Modals: add medicine, details, places, journal, family, reset
    ============================================================ */
@@ -613,20 +682,25 @@ function openAddChoice() {
     ${sheetHead('Что добавить?', 'Выберите способ — данные можно изменить позже')}
     <button class="choice-card" type="button" data-action="scan-start" style="margin-top:0">
       <span class="choice-card__icon">${ICON('camera')}</span>
-      <span class="choice-card__body"><b>Сканировать штрих-код</b><small>Проверенные данные подставятся при совпадении</small></span>
+      <span class="choice-card__body"><b>Сканировать штрих-код</b><small>${web?.user ? 'Проверить код и подтвердить упаковку' : 'Проверенные данные подставятся при совпадении'}</small></span>
       ${ICON('chevron-right')}
     </button>
-    <button class="choice-card" type="button" data-action="receipt-open">
+    ${web?.user ? `<button class="choice-card" type="button" data-action="server-catalog">
+      <span class="choice-card__icon">${ICON('search')}</span>
+      <span class="choice-card__body"><b>Найти в серверном каталоге</b><small>Выбрать подтверждённую упаковку</small></span>
+      ${ICON('chevron-right')}
+    </button>` : `<button class="choice-card" type="button" data-action="receipt-open">
       <span class="choice-card__icon">${ICON('camera')}</span>
       <span class="choice-card__body"><b>Добавить по чеку</b><small>Фото, файл или текст чека — с проверкой перед сохранением</small></span>
       ${ICON('chevron-right')}
-    </button>
+    </button>`}
     <button class="choice-card" type="button" data-action="manual-add">
       <span class="choice-card__icon">${ICON('edit')}</span>
       <span class="choice-card__body"><b>Ввести вручную</b><small>Название, количество, срок и место</small></span>
       ${ICON('chevron-right')}
     </button>
-    <div class="sheet__note"><strong>Совет.</strong> Укажите срок годности сразу — TiMed напомнит за 60 дней до окончания.</div>
+    <div class="sheet__note">${web?.user ? 'Срок можно оставить неизвестным. Чеки доступны только в гостевом режиме.'
+      : '<strong>Совет.</strong> Укажите срок годности сразу — TiMed напомнит за 60 дней до окончания.'}</div>
   `);
 }
 
@@ -642,6 +716,7 @@ function openMedForm(medOrOptions = null, options = {}) {
   const user = me();
   if (!user) return;
   const med = medOrOptions && medOrOptions.id ? medOrOptions : null;
+  if (web?.user) return web.openBatchForm(med, options);
   const prefill = options || {};
   editingMedId = med ? med.id : null;
 
@@ -703,6 +778,7 @@ function openMedForm(medOrOptions = null, options = {}) {
 }
 
 function saveMed() {
+  if (!localWorkspace()) return;
   const user = me();
   const form = $('#med-form');
   if (!user || !form) return;
@@ -727,7 +803,7 @@ function saveMed() {
   }
 
   const editing = Boolean(editingMedId);
-  const med = saveMedication(user, { name, qty: qtyRaw, unit: $('#med-unit').value,
+  const med = local.saveMedication(user, { name, qty: qtyRaw, unit: $('#med-unit').value,
     expMonth, placeId, barcode }, editingMedId);
   if (barcode && $('#remember-barcode')?.checked) rememberBarcode(user, med);
   const timeInput = $('#med-time');
@@ -814,6 +890,7 @@ function openMedDetail(id) {
   if (!user) return;
   const med = user.meds.find((item) => item.id === id);
   if (!med) return;
+  if (web?.user) return web.openBatch(med);
   openSheet(medDetailBody(user, med));
 }
 
@@ -829,13 +906,15 @@ function refreshDetail(id) {
 function changeQty(id, delta) {
   const user = me();
   if (!user?.meds.some((med) => med.id === id)) return;
-  const med = adjustQuantity(user, id, delta);
+  if (web?.user) return web.stock(id, delta > 0 ? 'stock.credit' : 'stock.debit', Math.abs(delta));
+  const med = local.adjustQuantity(user, id, delta);
   save();
   refreshDetail(id);
   if (delta > 0) toast(`Запас пополнен: ${med.qty} ${med.unit}`);
 }
 
 function removeReminder(reminderId) {
+  if (!localWorkspace()) return;
   const user = me();
   if (!user) return;
   removeReminderRecord(user, reminderId);
@@ -846,6 +925,7 @@ function removeReminder(reminderId) {
 }
 
 function openDeleteMedConfirm(id) {
+  if (!localWorkspace()) return toast('Удаление серверного лекарства пока недоступно');
   const user = me();
   const med = user ? user.meds.find((item) => item.id === id) : null;
   if (!med) return;
@@ -863,10 +943,11 @@ function openDeleteMedConfirm(id) {
 }
 
 function deleteMed(id) {
+  if (!localWorkspace()) return toast('Удаление серверного лекарства пока недоступно');
   const user = me();
   if (!user) return;
   if (!user.meds.some((med) => med.id === id)) return;
-  const med = removeMedication(user, id);
+  const med = local.removeMedication(user, id);
   save();
   closeSheet();
   renderView();
@@ -874,6 +955,7 @@ function deleteMed(id) {
 }
 
 function openReminderSheet() {
+  if (!localWorkspace()) return;
   const user = me();
   if (!user) return;
   if (!user.meds.length) {
@@ -905,6 +987,7 @@ function openReminderSheet() {
 }
 
 function saveReminder() {
+  if (!localWorkspace()) return;
   const user = me();
   const form = $('#reminder-form');
   if (!user || !form) return;
@@ -955,7 +1038,12 @@ function savePlace() {
     input.focus();
     return;
   }
-  upsertPlace(user, name, placeId);
+  if (web?.user) {
+    const place = user.places.find((item) => item.id === placeId);
+    if (placeId && !place) return;
+    return web.savePlace(name, place, error);
+  }
+  local.upsertPlace(user, name, placeId);
   save();
   closeSheet();
   currentTab = 'places';
@@ -976,7 +1064,7 @@ function openPlaceSheet(id) {
         <span class="choice-card__icon">${ICON(medIcon(med))}</span>
         <span class="choice-card__body">
           <b>${E(med.name)}</b>
-          <small>${med.qty} ${E(med.unit)} · до ${E(fmtExpiry(med.exp))}</small>
+          <small>${E(med.qty)} ${E(med.unit)} · ${med.exp ? 'до ' : ''}${E(expiryLabel(med))}</small>
         </span>
         ${ICON('chevron-right')}
       </button>
@@ -999,19 +1087,21 @@ function openPlaceSheet(id) {
 function deletePlace(id) {
   const user = me();
   if (!user) return;
-  if (!canDeletePlace(user, id)) {
+  if (!web?.user && !canDeletePlace(user, id)) {
     toast('Перенесите лекарства в другое место; последнее место удалить нельзя');
     return;
   }
   const place = user.places.find((item) => item.id === id);
   if (!place || !window.confirm(`Удалить пустое место «${place.name}»?`)) return;
-  removePlace(user, id);
+  if (web?.user) return web.deletePlace(place);
+  local.removePlace(user, id);
   save();
   closeSheet();
   renderView();
   toast('Место удалено');
 }
 function openJournal() {
+  if (!localWorkspace()) return;
   const user = me();
   if (!user) return;
   const entries = user.purchases.slice().sort((a, b) => String(b.at).localeCompare(String(a.at)));
@@ -1048,6 +1138,7 @@ function openFamily() {
 }
 
 function openResetConfirm() {
+  if (!localWorkspace()) return;
   openSheet(`
     ${sheetHead('Сбросить всё?', 'Это действие нельзя отменить')}
     <div class="confirm-hero">${ICON('alert')}</div>
@@ -1062,9 +1153,9 @@ function openResetConfirm() {
 }
 
 function resetAll() {
+  if (!localWorkspace()) return;
   try {
-    localStorage.removeItem(STORAGE_KEY);
-    localStorage.removeItem(BACKUP_KEY);
+    local.reset();
   } catch (error) {
     toast('Не удалось удалить данные на устройстве');
     return;
@@ -1084,20 +1175,24 @@ function resetAll() {
   }
   const view = $('#view');
   if (view) view.innerHTML = '';
-  renderAuth();
+  if (web) web.exitLocal();
+  else renderAuth();
   toast('Все данные удалены');
 }
 
 function switchUser() {
+  if (web?.user) return web.signOut();
   state.session = null;
   authMode = 'login';
   save();
   closeSheet(false);
-  renderAuth();
+  if (web) web.exitLocal();
+  else renderAuth();
   toast('Вы вышли из профиля');
 }
 
 function loadDemo() {
+  if (!localWorkspace()) return;
   const user = me();
   if (!user) return;
   if (user.meds.length) {
@@ -1126,6 +1221,7 @@ function setAppInert(value) {
 }
 
 function renderAuth() {
+  if (web) return web.renderEntry();
   const auth = $('#auth');
   const onboardingNode = $('#onboarding');
   if (!auth) return;
@@ -1264,6 +1360,7 @@ function submitAuth() {
 }
 
 function guestLogin() {
+  if (web && web.mode !== 'guest') web.openLocal();
   let guest = state.users.find((user) => user.guest);
   if (!guest) {
     guest = createUser({ name: 'Гость', email: '', password: uid(), guest: true });
@@ -1473,6 +1570,10 @@ function cleanupReceipt() {
 }
 
 function openReceipt() {
+  if (web?.user) {
+    toast('Чеки доступны только в гостевом режиме');
+    return;
+  }
   cleanupReceipt();
   renderReceiptInput();
 }
@@ -1794,6 +1895,7 @@ function renderReceiptReview(rows, manual = false) {
 }
 
 function confirmReceipt(form) {
+  if (!localWorkspace()) return;
   const user = me();
   const error = $('#receipt-error');
   if (receiptPendingRows.length) {
@@ -2031,6 +2133,10 @@ function onScanSuccess(decodedText, result) {
   const user = me();
   if (!user) return;
 
+  if (web?.user) {
+    web.scan(gs1?.gtin || code, gs1 ? 'gs1' : format === 'EAN_8' ? 'ean8' : 'gtin');
+    return;
+  }
   const prefill = barcodePrefill(gs1?.gtin || code, user.meds, user.confirmedBarcodes || []);
   toast(prefill.name ? `Найдено: ${prefill.name}` : 'Код считан. Укажите название');
   openMedForm(null, prefill);
@@ -2042,9 +2148,14 @@ document.addEventListener('visibilitychange', () => {
   if (document.hidden && photoCamera) stopReceiptCamera();
 });
 window.addEventListener('pagehide', () => {
+  web?.pagehide();
   stopScanner();
   stopReceiptCamera();
   cancelReceiptJob();
+});
+window.addEventListener('pageshow', (event) => { if (event.persisted) web?.pageshow(); });
+document.addEventListener('visibilitychange', () => {
+  web?.visibility(document.hidden);
 });
 
 /* ============================================================
@@ -2052,6 +2163,7 @@ window.addEventListener('pagehide', () => {
    ============================================================ */
 function handleAction(action, element) {
   const data = element.dataset;
+  if (web?.action(action, data)) return;
   switch (action) {
     case 'tab':
       setTab(data.tab);
@@ -2284,6 +2396,7 @@ function handleAction(action, element) {
 }
 
 function toggleIntake(user, reminder) {
+  if (!localWorkspace()) return;
   const med = user.meds.find((item) => item.id === reminder.medId);
   if (!med) return;
   const result = intakeChange(user, reminder, dateKey(), () =>
@@ -2304,6 +2417,7 @@ function toggleIntake(user, reminder) {
 }
 
 function saveDetailReminder(form) {
+  if (!localWorkspace()) return;
   const user = me();
   if (!user || !form) return;
   const medId = form.dataset.med;
@@ -2334,6 +2448,11 @@ document.addEventListener('submit', (event) => {
   const form = event.target;
   if (!(form instanceof HTMLFormElement)) return;
   try {
+  if (form.id.startsWith('server-')) {
+    event.preventDefault();
+    web?.submit(form);
+    return;
+  }
   if (form.id === 'auth-form') {
     event.preventDefault();
     submitAuth();
@@ -2379,6 +2498,7 @@ document.addEventListener('input', (event) => {
 });
 
 document.addEventListener('change', (event) => {
+  if (web?.change(event.target)) return;
   if (event.target.id === 'onb-demo' && onboarding) {
     onboarding.demo = event.target.checked;
   } else if (event.target.id === 'scanner-camera' && event.target.value) {
@@ -2476,4 +2596,5 @@ function boot() {
   }
 }
 
-boot();
+if (web) web.boot();
+else boot();
