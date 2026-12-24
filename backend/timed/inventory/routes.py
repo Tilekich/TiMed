@@ -9,7 +9,10 @@ from sqlalchemy.exc import DBAPIError, SQLAlchemyError
 
 from timed.auth.routes import get_accounts, request_identity
 from timed.inventory.commands import CommandFailure, ERROR_STATUS, execute_command, require_cabinet
-from timed.inventory.models import Batch, Cabinet, CommandResult, InventoryCommand, Item, MovementPage, Page, Place, Unit
+from timed.inventory.models import (
+    Batch, Cabinet, CommandResult, InvalidCommandRequest, InventoryCommand, InventoryError, Item, MovementPage,
+    Page, Place, Unit,
+)
 
 router = APIRouter(prefix="/v1/households/{household_id}", tags=["inventory"])
 PageSize = Annotated[int, Query(ge=1, le=100)]
@@ -176,7 +179,14 @@ def movements(request: Request, response: Response, household_id: UUID, cabinet_
                         next_before_id=last["id"] if last else None)
 
 
-@router.post("/commands", responses={404: {"model": CommandResult}, 409: {"model": CommandResult}})
+@router.post("/commands", responses={
+    401: {"model": InventoryError},
+    403: {"model": InventoryError},
+    404: {"model": InventoryError | CommandResult},
+    409: {"model": CommandResult},
+    422: {"model": InvalidCommandRequest | CommandResult},
+    503: {"model": InventoryError},
+})
 def command(request: Request, response: Response, household_id: UUID, body: InventoryCommand) -> CommandResult:
     with _transaction(request, household_id, writing=True) as session:
         result = execute_command(session, household_id, body)

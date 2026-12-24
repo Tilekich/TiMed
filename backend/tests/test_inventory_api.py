@@ -7,6 +7,9 @@ from uuid import uuid4
 import httpx2
 import pytest
 from alembic import command
+from alembic.migration import MigrationContext
+from alembic.operations import Operations
+from alembic.script import ScriptDirectory
 from cryptography.fernet import Fernet
 from fastapi.testclient import TestClient
 from sqlalchemy import text
@@ -334,3 +337,63 @@ def test_browser_writes_require_exact_origin(inventory):
     assert api.send(payload, headers={}).status_code == 403
     assert api.send(payload, headers={"Origin": "https://example.invalid"}).status_code == 403
     assert api.send(payload, headers={"Origin": ORIGIN}).status_code == 200
+
+
+def test_inventory_migration_owner_privileges_and_downgrade(inventory, local_postgresql):
+    api = inventory
+    _, alembic, _ = local_postgresql
+    _, _, batch = api.start_stock()
+    database = api.client.app.state.database
+    revision = ScriptDirectory.from_config(alembic).get_revision("0006_inventory_api")
+
+    with api.owner.connect() as db:
+        assert db.scalar(text("""
+            SELECT p.prosecdef AND NOT (r.rolsuper OR r.rolbypassrls)
+              AND p.proowner = n.nspowner
+              AND p.proconfig = ARRAY['search_path=pg_catalog, pg_temp']
+              AND NOT EXISTS (
+                  SELECT FROM aclexplode(p.proacl) acl
+                  WHERE acl.grantee NOT IN (p.proowner, 'timed_runtime'::regrole)
+              )
+            FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+            JOIN pg_roles r ON r.oid = p.proowner
+            WHERE p.oid = 'app.inventory_package_allowed(text,uuid)'::regprocedure
+        """))
+
+    command.downgrade(alembic, "0005_catalog_api")
+    with database.transaction() as session:
+        assert not session.scalar(text("SELECT has_column_privilege('app.places','name','UPDATE')"))
+        assert not session.scalar(text("SELECT has_column_privilege('app.places','deleted_at','UPDATE')"))
+        assert session.scalar(text("SELECT to_regprocedure('app.inventory_package_allowed(text,uuid)')")) is None
+        migration = MigrationContext.configure(session.connection())
+        with Operations.context(migration), pytest.raises(RuntimeError, match="existing app and catalog_api schema owner"):
+            revision.module.upgrade()
+    api.check_ledger(batch, "5", 1)
+    assert api.batch(batch)["unit"] == "pack"
+
+    command.upgrade(alembic, "head")
+    api.apply("stock.credit", batch, base_version=2, quantity="1")
+    api.check_ledger(batch, "6", 2)
+
+
+def test_command_error_shapes_are_published(inventory):
+    api = inventory
+    paths = api.client.get("/openapi.json").json()["paths"]
+    responses = paths["/v1/households/{household_id}/commands"]["post"]["responses"]
+    for status, models in {
+        "404": {"InventoryError", "CommandResult"},
+        "422": {"InvalidCommandRequest", "CommandResult"},
+    }.items():
+        schema = responses[status]["content"]["application/json"]["schema"]
+        assert {variant["$ref"].rsplit("/", 1)[1] for variant in schema["anyOf"]} == models
+
+    missing = api.send(api.payload("place.create", name="Synthetic shelf"), household=str(uuid4()))
+    assert missing.status_code == 404 and isinstance(missing.json()["detail"], str)
+    rejected = api.send(api.payload("place.delete", base_version=1))
+    assert rejected.status_code == 404 and rejected.json()["reason"] == "not_found"
+    malformed = api.send(api.payload("place.create", name=""))
+    assert malformed.status_code == 422 and isinstance(malformed.json()["detail"], list)
+    place = api.apply("place.create", name="Synthetic shelf")
+    unknown_unit = api.send(api.payload("item.create", display_name="Synthetic", unit="synthetic_unknown",
+                                       batch_id=str(uuid4()), batch={"place_id": place}))
+    assert unknown_unit.status_code == 422 and unknown_unit.json()["reason"] == "unknown_unit"

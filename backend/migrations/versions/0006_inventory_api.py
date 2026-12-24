@@ -9,6 +9,14 @@ depends_on = None
 
 
 def upgrade() -> None:
+    connection = op.get_bind()
+    if not connection.exec_driver_sql("""
+        SELECT NOT (r.rolsuper OR r.rolbypassrls)
+          AND (SELECT count(*) FROM pg_catalog.pg_namespace n
+               WHERE n.nspname IN ('app', 'catalog_api') AND n.nspowner = r.oid) = 2
+        FROM pg_catalog.pg_roles r WHERE r.rolname = current_user
+    """).scalar_one_or_none():
+        raise RuntimeError("Migrate as the existing app and catalog_api schema owner without SUPERUSER or BYPASSRLS")
     op.execute("GRANT UPDATE(name, deleted_at) ON app.places TO timed_runtime")
     op.execute("""
         CREATE FUNCTION app.inventory_package_allowed(region text, package uuid) RETURNS boolean

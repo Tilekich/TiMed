@@ -8,17 +8,17 @@ HTML, CSS, JavaScript и Vite. Готовы учёт домашней аптеч
 ## Возобновление после этапа 4.3
 
 Серверный учёт запасов подготовлен в `feature/inventory-api` от
-`development@5e9c801` ([PR #6](https://github.com/Tilekich/TiMed/pull/6)).
+`development@5e9c801` ([PR #7](https://github.com/Tilekich/TiMed/pull/7)).
 Миграция `0006_inventory_api` и [контракт API](docs/INVENTORY_API.md)
 описывают места, позиции, партии и журнал. Проверки на PostgreSQL 17.12
-и Keycloak: 54/54 backend, 46/46 Web, сборка Vite и `database/verify.sql`
+и Keycloak: 56/56 backend, 46/46 Web, сборка Vite и `database/verify.sql`
 с откатом. Проверены откат `0006` до `0005`, повторное применение и откат
 до `base` на одноразовой БД. Использовались синтетические записи.
 
 Откройте рабочую ветку, прочитайте `AGENTS.md`, актуальный раздел
 `PROGRESS.md` и `docs/IMPLEMENTATION.md`, проверьте состояние Git.
-Затем — ревью PR этапа 4.3 в `development`; при отсутствии авторизации
-GitHub используйте локальный коммит ветки. Слияние требует согласования.
+Результаты финального ревью PR #7 — в `PROGRESS.md`. Слияние в
+`development` требует отдельного согласования.
 После принятия этапа и отдельного задания по [roadmap](docs/DEVELOPMENT_ROADMAP.md)
 идёт этап 5: адаптер Web и добровольный перенос данных с резервной копией
 и сверкой. До выпуска остаются TLS PostgreSQL, физические Android/iOS и

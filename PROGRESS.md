@@ -1,5 +1,24 @@
 # TiMed - progress
 
+## 2026-12-24 - stage 4.3 final review
+
+- Reviewed [PR #7](https://github.com/Tilekich/TiMed/pull/7) at `90f5ca0`
+  against `development@5e9c801`. The ledger, expected-version checks, group
+  lock, transactional RLS and OIDC session behavior preserve the approved
+  database contract.
+- Fixed `0006` so a separate upgrade from `0005` cannot install the catalog
+  eligibility function as a superuser, a BYPASSRLS role or an unrelated
+  owner. Corrected the command OpenAPI schemas for domain and HTTP/validation
+  errors. Added regression coverage for ownership, grants and downgrade with
+  existing stock, plus both response shapes for `404` and `422`.
+- Baseline: 54/54 backend. After the fixes: 56/56 backend on PostgreSQL
+  17.12 and Keycloak, including 11/11 inventory tests. A separate upgrade
+  from `0005` rejected the cluster superuser and succeeded as the schema
+  owner; rollback to `0005`, re-upgrade, `database/verify.sql` with rollback,
+  and downgrade to `base` passed. Web 46/46 and the Vite build passed;
+  Gitleaks found no secrets in the fix. Next: await approval to merge
+  PR #7. Stage 5 has not started.
+
 ## 2026-12-24 - stage 4.3, inventory API
 
 - `feature/inventory-api` starts from `development@5e9c801` (PR #6).

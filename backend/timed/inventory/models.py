@@ -165,6 +165,20 @@ class CommandResult(BaseModel):
     server_version: int | None = None
 
 
+class InventoryError(BaseModel):
+    detail: str
+
+
+class InvalidCommandField(BaseModel):
+    loc: list[str | int]
+    msg: str
+    type: str
+
+
+class InvalidCommandRequest(BaseModel):
+    detail: list[InvalidCommandField]
+
+
 class Cabinet(BaseModel):
     id: UUID
     name: str
