@@ -4,7 +4,7 @@ from secrets import compare_digest
 from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.responses import JSONResponse, RedirectResponse
 
-from timed.auth.oidc import TOKEN_PATTERN, InvalidIdentity, ProviderUnavailable
+from timed.auth.oidc import TOKEN_PATTERN, Identity, InvalidIdentity, ProviderUnavailable
 from timed.auth.service import FLOW_TTL, OPAQUE_HANDLE, Accounts, Profile
 
 router = APIRouter(prefix="/v1", tags=["authentication"])
@@ -24,7 +24,7 @@ def unavailable_response(_request: Request, _error: ProviderUnavailable) -> Resp
     return JSONResponse({"detail": "Authentication unavailable"}, status_code=503, headers=_HEADERS)
 
 
-def _accounts(request: Request) -> Accounts:
+def get_accounts(request: Request) -> Accounts:
     accounts = request.app.state.accounts
     if accounts is None:
         raise ProviderUnavailable()
@@ -41,6 +41,16 @@ def _bearer(request: Request) -> str | None:
     return token
 
 
+def request_identity(request: Request, accounts: Accounts, *, writing: bool = False) -> Identity:
+    token = _bearer(request)
+    if token is not None:
+        return accounts.oidc.introspect(token, web=False)
+    handle = request.cookies.get(_SESSION, "")
+    if writing and handle and request.headers.getlist("origin") != [accounts.oidc.settings.web_origin]:
+        raise HTTPException(403, "Invalid origin", headers=_HEADERS)
+    return accounts.web_identity(handle)
+
+
 def _set_cookie(response: Response, name: str, value: str, max_age: int) -> None:
     response.set_cookie(
         name, value, max_age=max_age, path="/", secure=True, httponly=True, samesite="lax",
@@ -52,7 +62,7 @@ def _delete_cookie(response: Response, name: str) -> None:
 
 
 def _start(request: Request, *, registration: bool) -> Response:
-    state, endpoint = _accounts(request).begin_web_flow(registration=registration)
+    state, endpoint = get_accounts(request).begin_web_flow(registration=registration)
     response = RedirectResponse(endpoint, status_code=303, headers=_HEADERS)
     _set_cookie(response, _FLOW, state, FLOW_TTL)
     return response
@@ -70,7 +80,7 @@ def login(request: Request) -> Response:
 
 @router.get("/auth/callback", response_class=RedirectResponse)
 def callback(request: Request) -> Response:
-    accounts = _accounts(request)
+    accounts = get_accounts(request)
     state = request.query_params.get("state", "")
     code = request.query_params.get("code", "")
     cookie = request.cookies.get(_FLOW, "")
@@ -92,7 +102,7 @@ def callback(request: Request) -> Response:
 
 @router.post("/auth/session")
 def native_session(request: Request, response: Response) -> Profile:
-    accounts = _accounts(request)
+    accounts = get_accounts(request)
     token = _bearer(request)
     if token is None:
         raise InvalidIdentity()
@@ -102,19 +112,14 @@ def native_session(request: Request, response: Response) -> Profile:
 
 @router.get("/me")
 def me(request: Request, response: Response) -> Profile:
-    accounts = _accounts(request)
-    token = _bearer(request)
-    identity = (
-        accounts.oidc.introspect(token, web=False)
-        if token is not None else accounts.web_identity(request.cookies.get(_SESSION, ""))
-    )
+    accounts = get_accounts(request)
     response.headers.update(_HEADERS)
-    return accounts.profile(identity)
+    return accounts.profile(request_identity(request, accounts))
 
 
 @router.post("/auth/logout")
 def logout(request: Request) -> Response:
-    accounts = _accounts(request)
+    accounts = get_accounts(request)
     token = _bearer(request)
     if token is not None:
         accounts.revoke_native(accounts.oidc.introspect(token, web=False))
