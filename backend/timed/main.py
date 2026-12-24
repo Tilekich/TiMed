@@ -2,6 +2,7 @@ from contextlib import ExitStack, asynccontextmanager
 from ssl import create_default_context
 
 import httpx2
+from anyio import CapacityLimiter
 from fastapi import FastAPI
 
 from timed.auth.oidc import AuthSettings, InvalidIdentity, OIDC, ProviderUnavailable
@@ -12,7 +13,7 @@ from timed.config import Settings
 from timed.db import Database
 from timed.health import router as health_router
 from timed.inventory.routes import router as inventory_router
-from timed.legacy_import import router as legacy_import_router
+from timed.legacy_import import MAX_PARALLEL_SUBMISSIONS, router as legacy_import_router
 
 
 def create_app(
@@ -30,6 +31,7 @@ def create_app(
             app.state.database = database
             app.state.legacy_import_enabled = config.legacy_import_enabled
             app.state.legacy_archive_retention_days = config.legacy_archive_retention_days
+            app.state.legacy_import_limiter = CapacityLimiter(MAX_PARALLEL_SUBMISSIONS)
             app.state.catalog_database = None
             if config.catalog_database_url is not None:
                 catalog_database = Database(config, catalog=True)

@@ -81,6 +81,8 @@ function importSummary(summary) {
 
 const importErrors = {
   legacy_import_unavailable: 'Импорт недоступен на этом сервере.',
+  legacy_import_busy: 'Все операции импорта заняты. Повторите запрос позже.',
+  body_read_timeout: 'Передача данных заняла слишком много времени. Повторите запрос.',
   cabinet_not_empty: 'Целевая аптечка уже содержит данные. Импорт в неё недоступен.',
   archive_policy_required: 'Срок хранения архива не настроен. Данные не импортированы.',
   already_imported: 'Импорт для этого аккаунта уже выполнен. Проверьте квитанцию.',

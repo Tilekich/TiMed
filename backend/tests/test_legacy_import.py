@@ -1,10 +1,13 @@
+import asyncio
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
-from threading import Barrier
+from threading import Barrier, Event
 from time import monotonic, sleep
 from uuid import UUID
 
 import pytest
+from alembic import command
+from fastapi import HTTPException
 from sqlalchemy import text
 
 from test_inventory_api import inventory
@@ -15,7 +18,14 @@ from timed import legacy_import
 def api(inventory):
     inventory.client.app.state.legacy_import_enabled = True
     inventory.client.app.state.legacy_archive_retention_days = 7
-    return inventory
+    try:
+        yield inventory
+    finally:
+        # Only this disposable database may be emptied before the fixture's
+        # downgrade to base; an operational downgrade guards against data loss.
+        with inventory.owner.begin() as db:
+            db.execute(text("DELETE FROM app.legacy_history"))
+            db.execute(text("DELETE FROM app.legacy_imports"))
 
 
 def endpoint(api, suffix=""):
@@ -81,10 +91,18 @@ def test_openings_and_history_are_separate_even_after_retry_and_deletion(api):
         assert db.scalar(text("SELECT count(*) FROM app.legacy_imports")) == 0
     archive = api.client.get(endpoint(api, "/history"), headers=api.alice)
     assert archive.status_code == 200 and archive.json()["history"]["purchases"][0]["qty"] == "300"
+    with api.owner.connect() as db:
+        assert db.scalar(text("SELECT expires_at - created_at = interval '168 hours' FROM app.legacy_history"))
+        assert not db.scalar(text("SELECT has_function_privilege('timed_runtime','app.purge_expired_legacy_history()','EXECUTE')"))
+        assert db.scalar(text("SELECT has_function_privilege('timed_privacy','app.purge_expired_legacy_history()','EXECUTE')"))
+        assert not db.scalar(text("SELECT EXISTS (SELECT FROM sync.changes WHERE entity LIKE 'legacy%')"))
+        cursor = db.scalar(text("SELECT cursor FROM app.households WHERE id=:id"), {"id": api.household})
     assert api.client.delete(endpoint(api, "/history"), headers=api.alice).status_code == 204
     assert api.client.get(endpoint(api, "/history"), headers=api.alice).status_code == 404
     assert send(api, submission).json() == receipt
     assert api.client.get(endpoint(api, "/history"), headers=api.alice).status_code == 404
+    with api.owner.connect() as db:
+        assert db.scalar(text("SELECT cursor FROM app.households WHERE id=:id"), {"id": api.household}) == cursor
 
 
 def test_strict_input_size_and_plan_binding(api):
@@ -94,6 +112,12 @@ def test_strict_input_size_and_plan_binding(api):
         assert response.status_code == 422 and response.json() == {"detail": "invalid_plan"}
     assert api.client.post(path, headers={**api.alice, "Content-Type": "application/json"},
                            content=b"x" * (legacy_import.MAX_BYTES + 1)).status_code == 413
+    assert prepare(api, {**fixture_plan(), "version": True}).status_code == 422
+    assert prepare(api, {**fixture_plan(), "version": 1.0}).status_code == 422
+    for timestamp in ["0001-01-01T00:00:00+01:00", "9999-12-31T23:59:59-01:00"]:
+        plan = fixture_plan()
+        plan["purchases"][0]["at"] = timestamp
+        assert prepare(api, plan).status_code == 422
     for field, value in [("qty", "0.1234567"), ("place_id", "missing"), ("unit", "unknown"),
                          ("expiry", {"precision": "day", "value": "2031-02-29"}), ("token", "synthetic-marker")]:
         plan = fixture_plan()
@@ -184,7 +208,10 @@ def test_archive_requires_retention_and_expired_history_can_be_purged(api):
     submission = approve(api)
     assert send(api, submission).status_code == 200
     with api.owner.begin() as connection:
-        connection.execute(text("UPDATE app.legacy_history SET expires_at = now() - interval '1 second'"))
+        connection.execute(text("""
+            UPDATE app.legacy_history SET
+                created_at = now() - interval '169 hours', expires_at = now() - interval '1 second'
+        """))
     assert api.client.get(endpoint(api, "/history"), headers=api.alice).status_code == 404
     with api.owner.begin() as connection:
         assert connection.scalar(text("SELECT app.purge_expired_legacy_history()")) == 1
@@ -249,3 +276,82 @@ def test_archive_insert_failure_rolls_back_receipt_and_movements(api):
         db.execute(text("ALTER TABLE app.legacy_history DROP CONSTRAINT test_archive_failure"))
     assert api.cabinet_get("/places").json()["items"] == []
     assert send(api, submission).status_code == 200
+
+
+def test_authentication_precedes_parsing(api, monkeypatch):
+    def unexpected_parse(*_args):
+        pytest.fail("Anonymous requests must not reach JSON parsing")
+
+    monkeypatch.setattr(legacy_import, "parse_body", unexpected_parse)
+    result = api.client.post(endpoint(api, "/preview"), content=b"bad JSON",
+                             headers={"Content-Type": "application/json"})
+    assert result.status_code == 401
+
+
+def test_slow_request_body_has_a_deadline(monkeypatch):
+    class SlowRequest:
+        headers = {"content-type": "application/json"}
+
+        async def stream(self):
+            yield b"{"
+            await asyncio.sleep(1)
+            yield b"}"
+
+    monkeypatch.setattr(legacy_import, "BODY_TIMEOUT_SECONDS", 0.01)
+    with pytest.raises(HTTPException) as failure:
+        asyncio.run(legacy_import.body(SlowRequest(), legacy_import.Plan))
+    assert failure.value.status_code == 408
+
+
+def test_submission_limit_rejects_excess_parallel_work(api, monkeypatch):
+    full = Barrier(legacy_import.MAX_PARALLEL_SUBMISSIONS + 1)
+    release = Event()
+    original = legacy_import.prepare
+
+    def wait(*args):
+        full.wait(timeout=5)
+        assert release.wait(timeout=5)
+        return original(*args)
+
+    monkeypatch.setattr(legacy_import, "prepare", wait)
+    with ThreadPoolExecutor(legacy_import.MAX_PARALLEL_SUBMISSIONS) as executor:
+        tasks = [executor.submit(prepare, api) for _ in range(legacy_import.MAX_PARALLEL_SUBMISSIONS)]
+        try:
+            full.wait(timeout=5)
+            assert prepare(api).json() == {"detail": "legacy_import_busy"}
+        finally:
+            release.set()
+        assert all(task.result(timeout=10).status_code == 200 for task in tasks)
+
+
+def test_downgrade_refuses_to_discard_receipt_and_archive(api, local_postgresql):
+    _, config, _ = local_postgresql
+    assert send(api, approve(api)).status_code == 200
+    with pytest.raises(RuntimeError, match="receipts and archive must be preserved"):
+        command.downgrade(config, "0006_inventory_api")
+    assert api.client.get(endpoint(api), headers=api.alice).status_code == 200
+    assert api.client.get(endpoint(api, "/history"), headers=api.alice).status_code == 200
+    assert len(api.cabinet_get("/batches").json()["items"]) == 2
+
+
+def test_empty_downgrade_keeps_existing_inventory(api, local_postgresql):
+    _, config, _ = local_postgresql
+    _, _, batch = api.start_stock("0.25")
+    command.downgrade(config, "0006_inventory_api")
+    try:
+        assert api.batch(batch)["balance"] == "0.25"
+        api.check_ledger(batch, "0.25", 1)
+    finally:
+        command.upgrade(config, "head")
+
+
+def test_existing_account_erasure_also_purges_legacy_history_and_receipt(api):
+    assert send(api, approve(api)).status_code == 200
+    bob = api.register(api.bob)
+    with api.owner.begin() as db:
+        db.execute(text("SELECT app.erase_account(:account)"), {"account": api.profile["id"]})
+        assert db.scalar(text("SELECT count(*) FROM app.legacy_history")) == 0
+        assert db.scalar(text("SELECT count(*) FROM app.legacy_imports")) == 0
+        assert not db.scalar(text("SELECT EXISTS (SELECT FROM app.households WHERE id=:id)"), {"id": api.household})
+    assert api.client.get("/v1/me", headers=api.alice).status_code == 401
+    assert api.client.get("/v1/me", headers=api.bob).json() == bob

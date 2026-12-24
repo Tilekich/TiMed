@@ -3,16 +3,18 @@
 import json
 import re
 import time
+from asyncio import timeout
 from contextlib import contextmanager
-from datetime import date
+from datetime import UTC, date
 from decimal import Decimal
 from hashlib import sha256
 from typing import Annotated, Literal
 from uuid import UUID, uuid4, uuid5
 
+from anyio import WouldBlock
 from cryptography.fernet import InvalidToken
 from fastapi import APIRouter, HTTPException, Request, Response
-from pydantic import AfterValidator, BeforeValidator, Field, StringConstraints, model_validator
+from pydantic import AfterValidator, AwareDatetime, BeforeValidator, Field, StringConstraints, model_validator
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError, SQLAlchemyError
 from starlette.concurrency import run_in_threadpool
@@ -21,12 +23,14 @@ from starlette.requests import ClientDisconnect
 from timed.auth.routes import get_accounts, request_identity
 from timed.inventory.commands import execute_command
 from timed.inventory.models import (
-    BatchInput, CreateItem, CreatePlace, Expiry, Input, Quantity, UTCInstant, iso_date, positive, printable,
+    BatchInput, CreateItem, CreatePlace, Expiry, Input, Quantity, iso_date, positive, printable,
 )
 
 router = APIRouter(prefix="/v1/households/{household_id}/cabinets/{cabinet_id}/legacy-import", tags=["legacy import"])
 NO_STORE = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"}
 MAX_BYTES = 512 * 1024
+MAX_PARALLEL_SUBMISSIONS = 4
+BODY_TIMEOUT_SECONDS = 5
 CONFIRMATION_SECONDS = 600
 UNIT_CODES = {
     "таб.": "legacy_tablet", "капс.": "legacy_capsule", "мл": "legacy_ml", "г": "legacy_g",
@@ -49,11 +53,18 @@ def timestamp_text(value):
     return value
 
 
+def archive_timestamp(value):
+    try:
+        return value.astimezone(UTC)
+    except OverflowError:
+        raise ValueError("Timestamp outside the UTC calendar") from None
+
+
 LegacyID = Annotated[str, StringConstraints(strict=True, min_length=1, max_length=128), AfterValidator(exact_text)]
 Label = Annotated[str, StringConstraints(strict=True, min_length=1, max_length=200), AfterValidator(exact_text)]
 Digest = Annotated[str, StringConstraints(strict=True, pattern=r"^[0-9a-f]{64}$")]
 CalendarDate = Annotated[date, BeforeValidator(iso_date)]
-ArchiveInstant = Annotated[UTCInstant, BeforeValidator(timestamp_text)]
+ArchiveInstant = Annotated[AwareDatetime, BeforeValidator(timestamp_text), AfterValidator(archive_timestamp)]
 ClockTime = Annotated[str, StringConstraints(strict=True, pattern=r"^([01][0-9]|2[0-3]):[0-5][0-9]$")]
 
 
@@ -109,8 +120,14 @@ def keyed(rows, key):
     return set(keys)
 
 
+def version_number(value):
+    if type(value) is not int:
+        raise ValueError("Expected an integer protocol version")
+    return value
+
+
 class Plan(Input):
-    version: Literal[1]
+    version: Annotated[Literal[1], BeforeValidator(version_number)]
     source: Literal["timed.mvp.v2", "timed.mvp.v2.backup", "timed.web.guest.v1"]
     profile_id: LegacyID
     source_sha256: Digest
@@ -160,18 +177,28 @@ def unique_object(fields):
     return result
 
 
+def invalid_constant(_value):
+    raise ValueError("Invalid JSON number")
+
+
+def parse_body(raw, model):
+    parsed = json.loads(raw.decode("utf-8"), object_pairs_hook=unique_object, parse_constant=invalid_constant)
+    return model.model_validate(parsed)
+
+
 async def body(request: Request, model):
-    enabled(request)
     if request.headers.get("content-type", "").split(";", 1)[0].lower() != "application/json":
         raise fail(415, "json_required")
     raw = bytearray()
     try:
-        async for chunk in request.stream():
-            if len(raw) + len(chunk) > MAX_BYTES:
-                raise fail(413, "payload_too_large")
-            raw.extend(chunk)
-        parsed = json.loads(raw.decode("utf-8"), object_pairs_hook=unique_object)
-        return model.model_validate(parsed)
+        async with timeout(BODY_TIMEOUT_SECONDS):
+            async for chunk in request.stream():
+                if len(raw) + len(chunk) > MAX_BYTES:
+                    raise fail(413, "payload_too_large")
+                raw.extend(chunk)
+        return await run_in_threadpool(parse_body, raw, model)
+    except TimeoutError:
+        raise fail(408, "body_read_timeout") from None
     except (ValueError, RecursionError, ClientDisconnect):
         # Never echo validation inputs or user-controlled property names.
         raise fail(422, "invalid_plan") from None
@@ -183,11 +210,12 @@ def enabled(request: Request):
 
 
 @contextmanager
-def scoped(request, household_id, cabinet_id, *, write=False):
+def scoped(request, household_id, cabinet_id, *, write=False, identity=None):
     accounts = get_accounts(request)
     scope = {"household": household_id, "cabinet": cabinet_id}
     try:
-        identity = request_identity(request, accounts, writing=write)
+        if identity is None:
+            identity = request_identity(request, accounts, writing=write)
         with accounts.transaction(identity) as session:
             def owner():
                 return session.scalar(text("""
@@ -208,6 +236,8 @@ def scoped(request, household_id, cabinet_id, *, write=False):
             yield session, {**scope, "owner": actor}
             if write:
                 accounts.require_active(session, identity)
+                if owner() != actor:
+                    raise fail(404, "personal_cabinet_not_found")
     except SQLAlchemyError as error:
         if isinstance(error, DBAPIError) and getattr(error.orig, "sqlstate", None) == "42501":
             raise fail(404, "personal_cabinet_not_found") from None
@@ -265,8 +295,8 @@ def binding(scope, plan, days, cursor):
             "cabinet": str(scope["cabinet"]), "plan_hash": digest(plan), "archive_days": days, "target_cursor": cursor}
 
 
-def prepare(request, household_id, cabinet_id, plan):
-    with scoped(request, household_id, cabinet_id, write=True) as (session, scope):
+def prepare(request, household_id, cabinet_id, plan, identity):
+    with scoped(request, household_id, cabinet_id, write=True, identity=identity) as (session, scope):
         if existing(session, scope) is not None:
             raise fail(409, "already_imported")
         empty(session, scope)
@@ -325,7 +355,7 @@ def apply_plan(session, scope, import_id, plan):
         raise fail(503, "inventory_reconciliation_failed")
 
 
-def commit(request, household_id, cabinet_id, submission):
+def commit(request, household_id, cabinet_id, submission, identity):
     plan = submission.plan
     accounts = get_accounts(request)
     try:
@@ -334,7 +364,7 @@ def commit(request, household_id, cabinet_id, submission):
         until = claims.pop("until")
     except (InvalidToken, ValueError, KeyError, TypeError, AttributeError):
         raise fail(409, "confirmation_invalid") from None
-    with scoped(request, household_id, cabinet_id, write=True) as (session, scope):
+    with scoped(request, household_id, cabinet_id, write=True, identity=identity) as (session, scope):
         previous = existing(session, scope)
         # A completed retry works even after expiry or a retention configuration change.
         if claims != binding(scope, plan, claims.get("archive_days"), claims.get("target_cursor")):
@@ -358,23 +388,38 @@ def commit(request, household_id, cabinet_id, submission):
         if any(history.values()):
             session.execute(text("""
                 INSERT INTO app.legacy_history(import_id,owner_id,household_id,expires_at,history)
-                VALUES (:id,:owner,:household,statement_timestamp() + :days * interval '1 day',CAST(:history AS jsonb))
+                VALUES (:id,:owner,:household,statement_timestamp() + :days * interval '24 hours',CAST(:history AS jsonb))
             """), {**scope, "id": import_id, "days": days, "history": encode(history)})
         return receipt
 
 
+async def submit(request, response, household_id, cabinet_id, model, operation):
+    enabled(request)
+    limiter = request.app.state.legacy_import_limiter
+    try:
+        limiter.acquire_nowait()
+    except WouldBlock:
+        raise fail(503, "legacy_import_busy") from None
+    try:
+        accounts = get_accounts(request)
+        identity = await run_in_threadpool(request_identity, request, accounts, writing=True)
+        data = await body(request, model)
+        response.headers.update(NO_STORE)
+        return await run_in_threadpool(operation, request, household_id, cabinet_id, data, identity)
+    except SQLAlchemyError:
+        raise fail(503, "legacy_import_unavailable") from None
+    finally:
+        limiter.release()
+
+
 @router.post("/preview", openapi_extra={"requestBody": {"required": True, "content": {"application/json": {}}}})
 async def preview(request: Request, response: Response, household_id: UUID, cabinet_id: UUID):
-    plan = await body(request, Plan)
-    response.headers.update(NO_STORE)
-    return await run_in_threadpool(prepare, request, household_id, cabinet_id, plan)
+    return await submit(request, response, household_id, cabinet_id, Plan, prepare)
 
 
 @router.post("", openapi_extra={"requestBody": {"required": True, "content": {"application/json": {}}}})
 async def apply(request: Request, response: Response, household_id: UUID, cabinet_id: UUID):
-    submission = await body(request, Confirmation)
-    response.headers.update(NO_STORE)
-    return await run_in_threadpool(commit, request, household_id, cabinet_id, submission)
+    return await submit(request, response, household_id, cabinet_id, Confirmation, commit)
 
 
 @router.get("")
