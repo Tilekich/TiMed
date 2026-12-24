@@ -55,12 +55,17 @@ function serverReport(inventory) {
     <p>Сводки показаны отдельно. Партии и места автоматически не сопоставляются.</p>`;
 }
 
-function importOptions(report) {
+function importOptions(report, cutover) {
   if (report.errors.length) return '<p class="sheet__note">Импорт недоступен, пока есть ошибки локальной сверки.</p>';
+  if (cutover?.state === 'active' || cutover?.state === 'read_only') {
+    return '<p class="sheet__note">Здесь можно просмотреть локальный источник. Его ключи не перезаписываются.</p>';
+  }
+  const reviewing = cutover?.state === 'required';
   return `
-    <h3>Импорт в пустую личную аптечку</h3>
+    <h3>${reviewing ? 'Финальная сверка перед переключением' : 'Импорт в пустую личную аптечку'}</h3>
     <p class="sheet__note">После согласия сервер получит проверяемые поля выбранного профиля. История попадёт
-      в закрытый архив; напоминания останутся локально.</p>
+      ${reviewing ? 'в отчёт только в виде счётчиков; данные записи не будут перенесены повторно.' :
+        'в закрытый архив; напоминания останутся локально.'}</p>
     ${report.batches.map((row, offset) => row.exp && !row.expiryPrecision ? `
       <label class="field"><span class="field__label">Точность срока партии №${offset + 1}: ${show(row.name)} · ${show(row.exp)}</span>
         <select data-legacy-precision="${offset}"><option value="">Выберите точность</option><option value="day">День</option>
@@ -68,7 +73,8 @@ function importOptions(report) {
         </select>
       </label>` : '').join('')}
     <label class="sheet__note"><input id="legacy-consent" type="checkbox"> Согласен отправить выбранные данные для серверной проверки</label>
-    <button class="btn btn--ghost" type="button" data-action="legacy-preview">Проверить план импорта</button>
+    <button class="btn btn--ghost" type="button" data-action="${reviewing ? 'cutover-review' : 'legacy-preview'}">
+      ${reviewing ? 'Выполнить построчную сверку' : 'Проверить план импорта'}</button>
     <div id="legacy-prepared"></div>`;
 }
 
@@ -94,19 +100,51 @@ const importErrors = {
   history_not_found: 'Архив удалён, отсутствует или срок хранения истёк.'
 };
 
-export function createMigrationPreview({ store, openSheet, sheetHead, target, readTarget, importTarget }) {
+const cutoverErrors = {
+  unmanaged_cutover_origin: 'Это окружение не гарантирует блокировку старых клиентов. Переключение недоступно.',
+  cutover_plan_changed: 'Профиль, снимок или выбор точности не совпадает с подтверждённым импортом. Переключение запрещено.',
+  cutover_review_changed: 'Аптечка или сеанс изменились, либо сверка устарела. Выполните сверку заново.',
+  cutover_already_active: 'Переключение уже подтверждено. Перечитайте состояние аптечки.',
+  cutover_pending_command: 'Есть незавершённая команда. Проверьте её состояние.'
+};
+
+function finalReport(result, report) {
+  const fields = {
+    missing: 'запись отсутствует', extra: 'лишние записи', count: 'не совпадает количество',
+    name: 'название', item_id: 'позиция', place_id: 'место хранения', display_name: 'название',
+    unit: 'единица', item_unit: 'единица позиции', item_name: 'название позиции', local_barcode: 'штрихкод',
+    expires_on: 'дата срока', expiry_precision: 'точность срока', expiry_origin: 'происхождение срока',
+    opening_count: 'число начальных движений', opening_qty: 'начальный остаток',
+    opening_commands: 'идентификатор начальной команды', balance: 'текущий остаток'
+  };
+  const names = { places: 'Места', batches: 'Партии', items: 'Позиции' };
+  return `<h3>Итоговая сверка</h3>${importSummary(result.summary)}
+    ${section('Расхождения', result.issues.map(({ entity, index, field }) =>
+      `${E(names[entity])}${index === null ? '' : ` №${E(index)}`} — ${E(fields[field] ?? field)}`))}
+    ${section('Движения после импорта', result.later.map((row) =>
+      `Партия №${E(row.index)} · начальный остаток ${E(row.opening)} · движений ${E(row.count)} ·
+       изменение ${E(row.delta)} · текущий остаток ${E(row.balance)}`))}
+    ${section('Оставлены локально: напоминания', report.reminders.map((row) => show(row?.id)))}
+    <p>Активные чеки и расписание не переключаются. Архив:
+      ${result.history_available ? 'доступен владельцу' : 'не создан, удалён или истёк'}.</p>`;
+}
+
+export function createMigrationPreview({
+  store, openSheet, sheetHead, target, readTarget, importTarget, cutoverTarget, cutoverComplete, fence
+}) {
   const $ = (id) => document.getElementById(id);
   let source;
   let controller;
   let destination;
   let report;
   let prepared;
+  let reviewed;
 
   function clearSource() {
     controller?.abort();
     controller = null;
     source = null;
-    report = prepared = null;
+    report = prepared = reviewed = null;
   }
 
   function clear() {
@@ -180,7 +218,7 @@ export function createMigrationPreview({ store, openSheet, sheetHead, target, re
     else if (element.id === 'migration-profile') {
       if (!revalidate()) return true;
       controller?.abort();
-      report = prepared = null;
+      report = prepared = reviewed = null;
       $('migration-output').replaceChildren();
       $('migration-target-output').replaceChildren();
       $('legacy-import-options').replaceChildren();
@@ -190,7 +228,7 @@ export function createMigrationPreview({ store, openSheet, sheetHead, target, re
       $('migration-preview').disabled = $('migration-backup').disabled = element.value === '';
     } else if (element.matches('[data-legacy-precision], #legacy-consent')) {
       controller?.abort();
-      prepared = null;
+      prepared = reviewed = null;
       $('legacy-prepared').replaceChildren();
       $('migration-status').textContent = 'Проверьте план после изменения выбора.';
     } else return false;
@@ -221,12 +259,12 @@ export function createMigrationPreview({ store, openSheet, sheetHead, target, re
         output.replaceChildren();
         targetOutput.replaceChildren();
         $('migration-target').disabled = true;
-        report = prepared = null;
+        report = prepared = reviewed = null;
         $('legacy-import-options').replaceChildren();
         $('legacy-import-result').replaceChildren();
         report = previewProfile(source, index);
         output.innerHTML = localReport(report);
-        if (destination) $('legacy-import-options').innerHTML = importOptions(report);
+        if (destination) $('legacy-import-options').innerHTML = importOptions(report, target()?.cutover);
         status.textContent = 'Локальная сверка завершена.';
         $('migration-target').disabled = !destination;
       } else if (action === 'migration-backup') {
@@ -323,7 +361,7 @@ export function createMigrationPreview({ store, openSheet, sheetHead, target, re
           showReceipt(result);
           if (operation === 'commit') {
             prepared = null;
-            $('legacy-import-options').replaceChildren();
+            $('legacy-import-options').innerHTML = destination && report ? importOptions(report, target()?.cutover) : '';
           }
           status.textContent = 'Импорт подтверждён сервером. TiMed не переключал выбранный режим.';
         }
@@ -341,6 +379,62 @@ export function createMigrationPreview({ store, openSheet, sheetHead, target, re
     }
   }
 
+  async function runCutover(operation) {
+    if (!destination || !source || !revalidate() || !report) return;
+    const status = $('migration-status');
+    const state = target()?.cutover;
+    if (state?.state !== 'required' || state.origin !== location.origin) {
+      status.textContent = cutoverErrors.unmanaged_cutover_origin;
+      return;
+    }
+    if (operation === 'review' && !$('legacy-consent')?.checked) {
+      status.textContent = 'Подтвердите согласие на отправку выбранных данных.';
+      return;
+    }
+    if (operation === 'activate' && !reviewed?.review) return;
+    controller?.abort();
+    controller = new AbortController();
+    const signal = controller.signal;
+    const current = destination;
+    const snapshot = source;
+    const buttons = Array.from(document.querySelectorAll('[data-action^="cutover-"]'));
+    buttons.forEach((button) => { button.disabled = true; });
+    try {
+      if (operation === 'review') {
+        reviewed = null;
+        $('legacy-prepared').replaceChildren();
+        const browserId = fence.newBrowser(current, state.import_id);
+        const precisions = new Map(Array.from(document.querySelectorAll('[data-legacy-precision]'),
+          (node) => [Number(node.dataset.legacyPrecision), node.value]));
+        const plan = await makeLegacyImportPlan(snapshot, Number($('migration-profile').value), report, precisions);
+        if (signal.aborted || !revalidate()) return;
+        const result = await cutoverTarget(current, signal, 'review', { plan, browser_id: browserId });
+        if (signal.aborted || !revalidate()) return;
+        reviewed = { ...result, browserId };
+        $('legacy-prepared').innerHTML = finalReport(result, report) + (result.review
+          ? `<button class="btn btn--primary" type="button" data-action="cutover-activate">Переключить на серверную аптечку</button>` : '');
+        status.textContent = result.review ? 'Сверка подтверждена. Запись ещё не переключена.' : 'Переключение заблокировано: есть расхождения.';
+      } else {
+        const { import_id: importId, browserId, review } = reviewed;
+        const unchanged = () => store.getItem(snapshot.key) === snapshot.raw;
+        const result = await fence.switchTo(current, importId, browserId, unchanged, () => {
+          if (signal.aborted || !revalidate()) throw new Error('Сверка больше не действительна.');
+          return cutoverTarget(current, signal, 'activate', { review });
+        });
+        if (signal.aborted || !revalidate()) return;
+        if (result.state !== 'active' || result.import_id !== importId) throw new Error('Переключение не подтверждено.');
+        await cutoverComplete();
+      }
+    } catch (error) {
+      if (signal.aborted || !revalidate()) return;
+      status.textContent = cutoverErrors[error.reason] || (error.status === 0
+        ? 'Ответ не получен. Локальная запись остаётся заблокированной; обновите состояние аптечки или повторите подтверждение.'
+        : error.message);
+    } finally {
+      buttons.forEach((button) => { if (button.isConnected) button.disabled = false; });
+    }
+  }
+
   return {
     open, clear, change, revalidate,
     storageChanged(event) {
@@ -355,7 +449,7 @@ export function createMigrationPreview({ store, openSheet, sheetHead, target, re
       else if (['migration-preview', 'migration-backup', 'migration-target'].includes(action)) void run(action);
       else if (['legacy-preview', 'legacy-commit', 'legacy-status', 'legacy-history', 'legacy-delete-history'].includes(action)) {
         void runImport(action.slice('legacy-'.length));
-      }
+      } else if (action === 'cutover-review' || action === 'cutover-activate') void runCutover(action.slice('cutover-'.length));
       else return false;
       return true;
     }

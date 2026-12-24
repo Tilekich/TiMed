@@ -14,6 +14,7 @@ from timed.db import Database
 from timed.health import router as health_router
 from timed.inventory.routes import router as inventory_router
 from timed.legacy_import import MAX_PARALLEL_SUBMISSIONS, router as legacy_import_router
+from timed.legacy_cutover import router as legacy_cutover_router
 
 
 def create_app(
@@ -30,6 +31,7 @@ def create_app(
             resources.callback(database.close)
             app.state.database = database
             app.state.legacy_import_enabled = config.legacy_import_enabled
+            app.state.legacy_cutover_origin = config.legacy_cutover_origin
             app.state.legacy_archive_retention_days = config.legacy_archive_retention_days
             app.state.legacy_import_limiter = CapacityLimiter(MAX_PARALLEL_SUBMISSIONS)
             app.state.catalog_database = None
@@ -57,6 +59,7 @@ def create_app(
     app.include_router(catalog_router)
     app.include_router(inventory_router)
     app.include_router(legacy_import_router)
+    app.include_router(legacy_cutover_router)
     app.add_exception_handler(InvalidIdentity, invalid_identity_response)
     app.add_exception_handler(ProviderUnavailable, unavailable_response)
     return app

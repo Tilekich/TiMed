@@ -1,5 +1,24 @@
 # TiMed - progress
 
+## 2026-12-24 - stage 5.4, final reconciliation and cutover
+
+- `feature/legacy-cutover` from `129c17230a5b4981c80d247aab776abf940caaa6`.
+- Added per-row reconciliation against the receipt, exact opening versus
+  subsequent movements, `0008_legacy_cutover`, and an explicit
+  browser-bound cutover. Browser writes use Web Locks and a separate
+  durable fence; inventory mutations honor cutover under the group lock.
+- Focused Backend 4/4 passed before adding the active-downgrade and
+  account-erasure regression. Web 68/68, both sequential Vite builds and
+  36 viewport scenarios passed.
+- Edge HTTPS with real PostgreSQL and Keycloak: exact opening balance,
+  a live guest writer blocked cutover, a lost switch response was
+  replayed, a fresh login recovered server mode, and legacy keys
+  stayed byte-for-byte unchanged.
+- The full PostgreSQL/Keycloak rerun is in progress at this checkpoint.
+  Next: record its result and review the managed-origin deployment
+  boundary before merge. No production flags, retention decision or
+  stage 6 work.
+
 ## 2026-12-24 - stage 5.3 merged on development
 
 - [PR #10](https://github.com/Tilekich/TiMed/pull/10) merged at

@@ -13,6 +13,7 @@ from timed.inventory.models import (
     Batch, Cabinet, CommandResult, InvalidCommandRequest, InventoryCommand, InventoryError, Item, MovementPage,
     Page, Place, Unit,
 )
+from timed.legacy_cutover import inventory_writer_allowed
 
 router = APIRouter(prefix="/v1/households/{household_id}", tags=["inventory"])
 PageSize = Annotated[int, Query(ge=1, le=100)]
@@ -189,7 +190,11 @@ def movements(request: Request, response: Response, household_id: UUID, cabinet_
 })
 def command(request: Request, response: Response, household_id: UUID, body: InventoryCommand) -> CommandResult:
     with _transaction(request, household_id, writing=True) as session:
-        result = execute_command(session, household_id, body)
+        if inventory_writer_allowed(request, session, household_id, body.cabinet_id):
+            result = execute_command(session, household_id, body)
+        else:
+            result = CommandResult(command_id=body.command_id, entity_id=body.entity_id, status="conflict",
+                                   reason="legacy_cutover_required")
     response.headers.update(_NO_STORE)
     if result.reason is not None:
         response.status_code = ERROR_STATUS.get(result.reason, 409)

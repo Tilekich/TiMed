@@ -21,7 +21,7 @@ export function expiryLabel(med) {
     ? med.exp.split('-').reverse().join('.') : fmtExpiry(med.exp);
 }
 
-export function createWebInventory({ api, store, ui }) {
+export function createWebInventory({ api, store, ui, cutoverEnabled, fence }) {
   const guard = createSessionGuard();
   const channel = typeof BroadcastChannel === 'function' ? new BroadcastChannel('timed.web.session.v1') : null;
   const $ = (selector) => document.querySelector(selector);
@@ -83,6 +83,21 @@ export function createWebInventory({ api, store, ui }) {
       </div>`;
   }
 
+  function destinationFor(profile, cabinet) {
+    return {
+      account: profile.display_name, accountId: profile.id, householdId: profile.personal_household_id,
+      cabinet: cabinet.name, cabinetId: cabinet.id
+    };
+  }
+
+  async function cutoverState(profile, cabinet, signal) {
+    if (!cutoverEnabled || !cabinet) return { state: 'regular' };
+    const result = await api.legacyCutover(profile, cabinet.id, 'status', undefined, signal,
+      fence.browser(destinationFor(profile, cabinet)));
+    if (result.state === 'active' && result.origin !== location.origin) return { ...result, state: 'read_only' };
+    return result;
+  }
+
   async function refresh({ notify = false, cabinet } = {}) {
     const previous = session?.cabinet?.id;
     clear('checking');
@@ -96,10 +111,11 @@ export function createWebInventory({ api, store, ui }) {
       const selected = cabinets.find((entry) => entry.id === (cabinet || previous)) || cabinets[0];
       const inventory = selected ? await api.inventory(profile, selected.id, signal) : { places: [], meds: [], units: [], items: [] };
       const pending = await api.pending(profile);
+      const cutover = await cutoverState(profile, selected, signal);
       if (!guard.owns(signal)) return;
       await api.verifyProfile(profile, signal);
       if (!guard.owns(signal)) return;
-      session = { profile, cabinets, cabinet: selected, signal, pending, user: {
+      session = { profile, cabinets, cabinet: selected, signal, pending, cutover, user: {
         ...inventory, id: profile.id, name: profile.display_name, guest: false, reminders: [], intakes: [], purchases: []
       } };
       mode = 'server';
@@ -165,11 +181,18 @@ export function createWebInventory({ api, store, ui }) {
   async function submitCommand(fields, errorNode = null) {
     if (!session || (fields && !session.cabinet) || writing) return;
     const origin = session;
+    const browser = origin.cutover.state === 'active' ? fence.browser(destinationFor(origin.profile, origin.cabinet)) : undefined;
+    if (origin.cutover.state !== 'regular' && !browser) {
+      const message = 'Аптечка доступна только для чтения. Завершите безопасное переключение.';
+      if (errorNode) errorNode.textContent = message;
+      else ui.toast(message);
+      return;
+    }
     writing = true;
     let reconciled = false;
     try {
-      if (fields) await api.execute(origin.profile, origin.cabinet.id, fields, origin.signal);
-      else await api.retry(origin.profile, origin.signal);
+      if (fields) await api.execute(origin.profile, origin.cabinet.id, fields, origin.signal, browser);
+      else await api.retry(origin.profile, origin.signal, browser);
       reconciled = true;
       if (!guard.owns(origin.signal)) return;
       commandNotice = '';
@@ -178,6 +201,10 @@ export function createWebInventory({ api, store, ui }) {
       if (guard.owns(origin.signal)) ui.toast('Изменения сохранены');
     } catch (error) {
       if (!guard.owns(origin.signal)) return;
+      if (error.reason === 'legacy_cutover_required') {
+        await refresh();
+        return;
+      }
       if (error.status === 401 || reconciled) {
         showFailure(error, reconciled ? 'Команда выполнена. Не удалось обновить список — повторите проверку.' : '');
         return;
@@ -210,9 +237,12 @@ export function createWebInventory({ api, store, ui }) {
         <select id="server-cabinet"${pending ? ' disabled' : ''}>${session.cabinets.map((cabinet) =>
           `<option value="${E(cabinet.id)}"${cabinet.id === session.cabinet.id ? ' selected' : ''}>${E(cabinet.name)}</option>`).join('')}</select>
       </label>` : '';
-    return `${cabinetPicker}${commandNotice || pending ? `<div class="sheet__note" role="status">
+    const readOnly = !['regular', 'active'].includes(session.cutover.state);
+    return `${cabinetPicker}${readOnly ? `<div class="sheet__note" role="status">
+      Только чтение. Для включения записи откройте «Резервная копия и сверка» в профиле.
+    </div>` : ''}${commandNotice || pending ? `<div class="sheet__note" role="status">
       ${E(commandNotice || 'Есть неподтверждённая команда. Проверьте её результат перед другими изменениями.')}
-      ${pending ? '<button class="btn btn--ghost btn--sm" type="button" data-action="server-retry">Повторить ту же команду</button>' : ''}
+      ${pending && !readOnly ? '<button class="btn btn--ghost btn--sm" type="button" data-action="server-retry">Повторить ту же команду</button>' : ''}
     </div>` : ''}`;
   }
 
@@ -518,18 +548,31 @@ export function createWebInventory({ api, store, ui }) {
   return {
     get mode() { return mode; },
     get user() { return session?.user || null; },
+    get readOnly() { return Boolean(session && !['regular', 'active'].includes(session.cutover.state)); },
     migrationTarget() {
       if (!session?.cabinet) return null;
-      const { profile, cabinet } = session;
-      return {
-        account: profile.display_name, accountId: profile.id, householdId: profile.personal_household_id,
-        cabinet: cabinet.name, cabinetId: cabinet.id
-      };
+      return { ...destinationFor(session.profile, session.cabinet), cutover: session.cutover };
     },
     readMigrationTarget: (destination, signal) =>
       withMigrationTarget(destination, signal, (profile, cabinet) => api.inventory(profile, cabinet, signal)),
     legacyImport: (destination, signal, operation, body) =>
-      withMigrationTarget(destination, signal, (profile, cabinet) => api.legacyImport(profile, cabinet, operation, body, signal)),
+      withMigrationTarget(destination, signal, async (profile, cabinet) => {
+        const origin = session;
+        const result = await api.legacyImport(profile, cabinet, operation, body, signal);
+        if (cutoverEnabled && ['commit', 'status'].includes(operation)) {
+          const updated = await cutoverState(profile, origin.cabinet, signal);
+          if (session === origin) origin.cutover = updated;
+        }
+        return result;
+      }),
+    legacyCutover: (destination, signal, operation, body) =>
+      withMigrationTarget(destination, signal, async (profile, cabinet) => {
+        if (operation === 'activate' && (writing || await api.pending(profile))) {
+          throw new Error('Сначала завершите или проверьте ранее отправленную команду.');
+        }
+        return api.legacyCutover(profile, cabinet, operation, body, signal, fence.browser(destination));
+      }),
+    refreshCutover: () => refresh(),
     boot() { if (modeHint() === 'guest') { mode = 'guest'; ui.resumeGuest(); } else void refresh({ notify: true }); },
     pagehide() { if (mode !== 'guest') { clear('checking'); renderEntry(''); } },
     pageshow() { if (mode !== 'guest') void refresh(); },

@@ -308,9 +308,13 @@ def prepare(request, household_id, cabinet_id, plan, identity):
                 "archive_days": days if any(history.values()) else None}
 
 
+def legacy_id(import_id, kind, source_id):
+    return uuid5(import_id, f"{kind}:{source_id}")
+
+
 def apply_plan(session, scope, import_id, plan):
-    def stable(kind, legacy_id):
-        return uuid5(import_id, f"{kind}:{legacy_id}")
+    def stable(kind, source_id):
+        return legacy_id(import_id, kind, source_id)
 
     def apply(command):
         if execute_command(session, scope["household"], command, expiry_origin="legacy").status != "applied":
@@ -393,8 +397,9 @@ def commit(request, household_id, cabinet_id, submission, identity):
         return receipt
 
 
-async def submit(request, response, household_id, cabinet_id, model, operation):
-    enabled(request)
+async def submit(request, response, household_id, cabinet_id, model, operation, *, require_import=True):
+    if require_import:
+        enabled(request)
     limiter = request.app.state.legacy_import_limiter
     try:
         limiter.acquire_nowait()
