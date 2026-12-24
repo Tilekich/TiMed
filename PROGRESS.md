@@ -1,5 +1,130 @@
 # TiMed - progress
 
+## 2026-12-24 - stage 5.4, R-02 (H-03)
+
+- Starting HEAD `fe583e1d1485dc4853bef5d9b49cda62c68d688a` on
+  `feature/legacy-cutover`. The independent FAIL on that HEAD is saved
+  in `docs/LEGACY_CUTOVER_REVIEW.md`; six findings, including M-02, stayed closed.
+- `js/web-inventory-ui.js` uses the captured workspace signal for the
+  dispatched activation and follow-up account check. Replacement of the
+  workspace cancels those requests; closing or reopening the sheet and
+  changing its inputs only cancel sheet work. The original POST outcome
+  still reaches the fence; marker classification and storage code are unchanged.
+- `js/app.js` and `css/main.css` hide the private view and sheet throughout
+  verification. The view returns only after confirming the same account
+  in the same workspace. Request failure, timeout, or account mismatch
+  clears the view without settling pending server operations.
+- `tests/legacy-cutover.test.js` covers cancellation before the POST reply
+  and during verification, a reopened sheet, a network failure, a late
+  verification after replacing the workspace for the same account, and
+  restoration after confirmation. Four cancellation cases failed before
+  the lifecycle fix. Web **86/86**, both Vite builds, and Chrome viewport
+  **36/36** (no JS errors) passed.
+- Backend unchanged; the prior full **86/86** and independent targeted
+  **38/38** were not repeated. A fresh disposable database was migrated
+  to `0008` for Chrome HTTPS with PostgreSQL and Keycloak.
+- Chrome HTTPS passed **11/11** targeted cases: concealed views while
+  waiting, account change, changes to consent/profile/source, close and
+  reopen, network failure and timeout, workspace replacement, confirmed
+  same account, and retry after losing a committed response. Revocation,
+  replay, relogin, and source-key preservation also passed in the existing
+  browser scenarios. Gitleaks staged scan and `git diff --check` passed.
+- Next: independent H-03 re-review in
+  [Draft PR #11](https://github.com/Tilekich/TiMed/pull/11). No merge,
+  production rollout or stage 6 work.
+
+## 2026-12-24 - stage 5.4, R-01 (H-03 and M-02)
+
+- Starting HEAD `e65e0a191d63cf860631fac10076389f98ff932b` on
+  `feature/legacy-cutover`. The repeat independent FAIL and the five
+  closed findings are recorded in `docs/LEGACY_CUTOVER_REVIEW.md`.
+- `js/web-inventory-ui.js` rechecks the active account after a cutover
+  POST returns 404. The existing workspace cleanup clears the private
+  report, receipt and profile and aborts view requests. Pending
+  operation records are preserved. Late replies cannot clear a newer
+  workspace.
+- `js/legacy-cutover.js` now classifies the original activation response.
+  Only an explicit API refusal can remove a marker created by that
+  attempt. Generic 404s and network failures are uncertain; a refusal
+  on retry cannot remove the marker of a previous attempt.
+  `js/migration-preview-ui.js` delegates that decision to the fence.
+- `tests/legacy-cutover.test.js` reproduces the change of account after
+  both `/v1/me` preflights. It failed on the starting code. Web **79/79**
+  now passes, including a retry after response loss, an unclassified 404,
+  revocation at dispatch, and a late response after workspace refresh.
+- Both Vite builds passed; Chrome viewport **36/36**, no JS errors.
+  Chrome HTTPS with disposable PostgreSQL and Keycloak verified the
+  first 404 removes its marker and clears account A; a 404 after a lost
+  committed response preserves the marker and recovers when A returns.
+  A late 404 leaves the refreshed account B workspace intact. Revocation,
+  replay, close/reopen and relogin also passed. Original keys were unchanged.
+- Backend **86/86**, no skips (351.47 s) on disposable PostgreSQL and
+  Keycloak. `database/verify.sql` passed (`ROLLBACK`); Alembic
+  `0008 → 0005 → base → 0008` passed on a separate disposable database.
+  Gitleaks staged scan and `git diff --check` passed for the fix.
+- Next: independently review R-01 and response-loss recovery in
+  [Draft PR #11](https://github.com/Tilekich/TiMed/pull/11). `HANDOFF.md`
+  points to the review. No merge, production rollout, or stage 6 work.
+
+## 2026-12-24 - stage 5.4, independent review fixes
+
+- Starting HEAD `d00f7638b5bae498a39b7c5671be30b5c0e52775` on
+  `feature/legacy-cutover`. The original FAIL and its evidence are archived
+  in `docs/LEGACY_CUTOVER_REVIEW.md`; `HANDOFF.md` points to a fresh review.
+- H-01: reload managed local state on lock acquisition (including restored
+  pages); `inventory-data.js` compares the raw snapshot before save/reset.
+  Chrome reproduced `2.25 → 1.25` before the fix; the handoff now preserves
+  `2.25`. Dispatching the persisted page lifecycle in Chrome exercised
+  reacquisition (`2.25 → 3.25`); genuine BFCache restoration was not observed.
+- H-02/H-03/M-02: `web-inventory-ui.js`, `migration-preview-ui.js` and
+  `legacy-cutover.js` resolve pending commands, clear private state on 401
+  and gate dispatch before creating a fence. `inventory/routes.py` and
+  `commands.py` serialize result-only recovery, including retirement of an
+  unapplied ID, under the normal group lock and authorization checks.
+  Chrome verified import preflight, read-only recovery, a late retry with
+  no stock change, and logout between review and activation without a new
+  fence or stale private view. A lost HTTP 200 retains the fence; replay,
+  closing/reopening the page and logging in again recovered the same mode.
+- M-01: `auth/routes.py` and `legacy_cutover.py` bind unused reviews to the
+  current session, including distinct Web handles for one Keycloak SSO
+  session. Regression tests failed against the HEAD and then the original
+  sid-only binding. Completed activation remains idempotent after relogin.
+- M-03/L-01: the cutover plan records managed-origin admission checks;
+  `scripts/viewport-audit.mjs` waits for the actual DOM. With a 1.6-second
+  synthetic delay the original audit failed and the fixed audit passed
+  36/36 with no JS errors. All checks use disposable data and services.
+- Final verification: one clean backend run **86/86**, no skips, on fresh
+  PostgreSQL 17.12 databases and Keycloak 26.8.4; Web **73/73** and both
+  sequential Vite builds passed. `database/verify.sql` ended in `ROLLBACK`;
+  `0008 → 0005 → base → 0008` passed on a disposable database. The backend
+  suite also verified the active-cutover downgrade guard and account erasure.
+  Final Chrome HTTPS runs passed H-01, H-02, H-03, M-02, response loss,
+  replay, close/reopen and relogin with unchanged source keys. Gitleaks
+  staged scan and `git diff --check` passed.
+- Next: repeat independent review of the new checkpoint in Draft PR #11,
+  including the recovery transaction and managed-origin admission. No merge,
+  production rollout, retention decision or stage 6 work.
+
+## 2026-12-24 - stage 5.4, final reconciliation and cutover
+
+- `feature/legacy-cutover` from `129c17230a5b4981c80d247aab776abf940caaa6`.
+- Added per-row reconciliation against the receipt, exact opening versus
+  subsequent movements, `0008_legacy_cutover`, and an explicit
+  browser-bound cutover. Browser writes use Web Locks and a separate
+  durable fence; inventory mutations honor cutover under the group lock.
+- Final Backend 84/84 on disposable PostgreSQL/Keycloak, including the
+  active-downgrade and account-erasure regressions. `database/verify.sql`
+  and Alembic rollback to `0005_catalog_api` and `base` passed. Web 68/68,
+  both sequential Vite builds, 36 viewport scenarios and Gitleaks passed.
+- Edge HTTPS with real PostgreSQL and Keycloak: exact opening balance,
+  a live guest writer blocked cutover, a lost switch response was
+  replayed, a fresh login recovered server mode, and legacy keys
+  stayed byte-for-byte unchanged.
+- [Draft PR #11](https://github.com/Tilekich/TiMed/pull/11) is the review
+  checkpoint. Next: independent review, especially the managed-origin
+  deployment boundary. No production flags, retention decision or
+  stage 6 work.
+
 ## 2026-12-24 - stage 5.3 merged on development
 
 - [PR #10](https://github.com/Tilekich/TiMed/pull/10) merged at

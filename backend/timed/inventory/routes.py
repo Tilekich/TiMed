@@ -13,6 +13,7 @@ from timed.inventory.models import (
     Batch, Cabinet, CommandResult, InvalidCommandRequest, InventoryCommand, InventoryError, Item, MovementPage,
     Page, Place, Unit,
 )
+from timed.legacy_cutover import inventory_writer_allowed
 
 router = APIRouter(prefix="/v1/households/{household_id}", tags=["inventory"])
 PageSize = Annotated[int, Query(ge=1, le=100)]
@@ -49,9 +50,12 @@ def _transaction(request: Request, household_id: UUID, *, writing: bool = False)
                         raise _not_found() from None
                     raise
                 # Use a fresh READ COMMITTED statement after any wait on the ACL lock.
+                accounts.require_active(session, identity, lock=True)
                 if not session.scalar(_ALLOWED, {**params, "writing": True}):
                     raise _not_found()
             yield session
+            if writing:
+                accounts.require_active(session, identity)
     except CommandFailure:
         raise _not_found() from None
     except SQLAlchemyError:
@@ -187,9 +191,17 @@ def movements(request: Request, response: Response, household_id: UUID, cabinet_
     422: {"model": InvalidCommandRequest | CommandResult},
     503: {"model": InventoryError},
 })
-def command(request: Request, response: Response, household_id: UUID, body: InventoryCommand) -> CommandResult:
+def command(request: Request, response: Response, household_id: UUID, body: InventoryCommand,
+            resolve_only: bool = False) -> CommandResult:
     with _transaction(request, household_id, writing=True) as session:
-        result = execute_command(session, household_id, body)
+        if resolve_only:
+            require_cabinet(session, household_id, body.cabinet_id)
+            result = execute_command(session, household_id, body, resolve_only=True)
+        elif inventory_writer_allowed(request, session, household_id, body.cabinet_id):
+            result = execute_command(session, household_id, body)
+        else:
+            result = CommandResult(command_id=body.command_id, entity_id=body.entity_id, status="conflict",
+                                   reason="legacy_cutover_required")
     response.headers.update(_NO_STORE)
     if result.reason is not None:
         response.status_code = ERROR_STATUS.get(result.reason, 409)

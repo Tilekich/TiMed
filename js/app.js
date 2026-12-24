@@ -3,6 +3,7 @@ import { freshState, normalizeUser } from './storage.js';
 import { createLocalAdapter, createServerAdapter } from './inventory-data.js';
 import { createWebInventory, expiryLabel } from './web-inventory-ui.js';
 import { createMigrationPreview, migrationEntry } from './migration-preview-ui.js';
+import { createLegacyFence } from './legacy-cutover.js';
 import { monthEnd, escapeHtml, uid, pad, dateKey, addDays, daysLeft,
   fmtExpiry, fmtShortDate, todayLabel, greeting, plural, lostDaysText } from './utils.js';
 import { barcodePrefill } from './catalog.js';
@@ -44,7 +45,9 @@ const tabStore = {
   getItem: (key) => sessionStorage.getItem(key),
   setItem: (key, value) => sessionStorage.setItem(key, value)
 };
-const local = createLocalAdapter(localStore, { separateGuest: webEnabled });
+const cutoverEnabled = import.meta.env.VITE_TIMED_LEGACY_CUTOVER === '1';
+const local = createLocalAdapter(localStore, { separateGuest: webEnabled, trackSnapshot: cutoverEnabled });
+const legacyFence = createLegacyFence({ managed: cutoverEnabled, store: localStore, locks: navigator.locks });
 let state = loadState();
 let lastSavedState = JSON.stringify(state);
 let currentTab = 'today';
@@ -75,20 +78,28 @@ let photoCamera = null;
 const web = webEnabled ? createWebInventory({
   api: createServerAdapter(), store: tabStore,
   ui: {
-    clear: clearWorkspace, inert: setAppInert, show: showApp, render: renderView, resumeGuest: guestLogin,
+    clear: clearWorkspace, inert: setAppInert, show: showApp, render: renderView, resumeGuest: enterGuest,
+    hidePrivate: (hidden) => document.body.classList.toggle('session-checking', hidden),
     openPlace: openAddPlace, openSheet, closeSheet, sheetHead, icon: ICON, toast, migrationEntry
-  }
+  },
+  cutoverEnabled, fence: legacyFence
 }) : null;
 const migration = createMigrationPreview({
   store: localStore, openSheet, sheetHead,
   target: () => web?.migrationTarget(),
   readTarget: (destination, signal) => web.readMigrationTarget(destination, signal),
-  importTarget: (destination, signal, operation, body) => web.legacyImport(destination, signal, operation, body)
+  importTarget: (destination, signal, operation, body) => web.legacyImport(destination, signal, operation, body),
+  cutoverTarget: (destination, signal, operation, body) => web.legacyCutover(destination, signal, operation, body),
+  prepareCutover: (destination, signal) => web.prepareCutover(destination, signal),
+  cutoverComplete: () => web.refreshCutover(),
+  fence: legacyFence
 });
 
 function loadState() {
   try {
-    return local.load();
+    const loaded = local.load();
+    storageUnavailable = false;
+    return loaded;
   } catch (error) {
     console.warn('TiMed: не удалось прочитать данные', error);
     // Never replace corrupt/inaccessible data with a successful write on this page load.
@@ -97,9 +108,15 @@ function loadState() {
   }
 }
 
+function reloadLocalState() {
+  state = loadState();
+  lastSavedState = JSON.stringify(state);
+}
+
 function save() {
   if (!localWorkspace()) throw new Error('Local writes are only available in guest mode');
   try {
+    if (!legacyFence.writable()) throw new Error('Local inventory is read-only');
     if (storageUnavailable) throw new Error('Existing local data could not be read');
     const current = me();
     if (current) {
@@ -128,6 +145,7 @@ function localWorkspace() {
 }
 
 function clearWorkspace() {
+  legacyFence.leave();
   migration.clear();
   stopScanner();
   cleanupReceipt();
@@ -683,7 +701,7 @@ function migrationMenu() {
 function renderServerProfile(user) {
   return `<header class="page-head"><p class="page-head__eyebrow">Ещё</p><h1>Профиль</h1></header>
     <section class="profile-card in"><div class="profile-top"><span class="avatar-lg">${E(initials(user.name))}</span>
-      <div><h1>${E(user.name)}</h1><p class="profile-card__mail">Серверная аптечка</p>
+       <div><h1>${E(user.name)}</h1><p class="profile-card__mail">${web?.readOnly ? 'Серверная аптечка · только чтение' : 'Серверная аптечка'}</p>
         <span class="profile-badge">Аккаунт TiMed</span></div></div></section>
     <div class="menu"><p class="menu__label">Данные и доступ</p>
       ${migrationMenu()}
@@ -1178,6 +1196,7 @@ function openResetConfirm() {
 function resetAll() {
   if (!localWorkspace()) return;
   try {
+    if (!legacyFence.writable()) throw new Error('Local inventory is read-only');
     local.reset();
   } catch (error) {
     toast('Не удалось удалить данные на устройстве');
@@ -1383,8 +1402,22 @@ function submitAuth() {
   else showApp();
 }
 
-function guestLogin() {
+async function enterGuest() {
   if (web && web.mode !== 'guest') web.openLocal();
+  if (!await legacyFence.enter() || !legacyFence.writable()) {
+    if (web?.mode === 'guest') web.exitLocal();
+    toast('Локальные данные доступны в разделе «Резервная копия и сверка».');
+    return;
+  }
+  if (web && web.mode !== 'guest') {
+    legacyFence.leave();
+    return;
+  }
+  if (cutoverEnabled) reloadLocalState();
+  guestLogin();
+}
+
+function guestLogin() {
   let guest = state.users.find((user) => user.guest);
   if (!guest) {
     guest = createUser({ name: 'Гость', email: '', password: uid(), guest: true });
@@ -2173,12 +2206,28 @@ document.addEventListener('visibilitychange', () => {
 });
 window.addEventListener('pagehide', () => {
   if ($('#migration-source')) closeSheet(false);
+  legacyFence.leave();
   web?.pagehide();
   stopScanner();
   stopReceiptCamera();
   cancelReceiptJob();
 });
-window.addEventListener('pageshow', (event) => { if (event.persisted) web?.pageshow(); });
+window.addEventListener('pageshow', (event) => {
+  if (!event.persisted) return;
+  if (cutoverEnabled && localWorkspace()) {
+    void legacyFence.enter().then((writable) => {
+      if (!writable || !legacyFence.writable()) {
+        if (web) web.exitLocal();
+        else renderAuth();
+      } else if (localWorkspace()) {
+        closeSheet(false);
+        reloadLocalState();
+        if (web && !me()) web.exitLocal();
+        else boot();
+      }
+    });
+  } else web?.pageshow();
+});
 document.addEventListener('visibilitychange', () => {
   web?.visibility(document.hidden);
   if (!document.hidden) migration.revalidate();
@@ -2378,7 +2427,7 @@ function handleAction(action, element) {
       break;
     }
     case 'auth-guest':
-      guestLogin();
+      void enterGuest();
       break;
     case 'onb-role':
       if (onboarding) {
@@ -2626,4 +2675,11 @@ function boot() {
 }
 
 if (web) web.boot();
-else boot();
+else if (!cutoverEnabled) boot();
+else void legacyFence.enter().then((writable) => {
+  if (writable && legacyFence.writable()) {
+    reloadLocalState();
+    boot();
+  }
+  else renderAuth();
+});

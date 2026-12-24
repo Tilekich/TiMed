@@ -59,6 +59,7 @@ button, input, select, textarea { font: inherit; color: inherit; }
 button { border: 0; padding: 0; background: none; cursor: pointer; }
 button:disabled { cursor: default; }
 [hidden] { display: none !important; }
+.session-checking :is(#app, #sheet-root, #scanner, #onboarding, #toast) { display: none !important; }
 :focus-visible { outline: 2px solid var(--care); outline-offset: 3px; }
 ::selection { background: var(--care); color: var(--deep-3); }
 

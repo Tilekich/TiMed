@@ -52,6 +52,7 @@ class Settings(DatabaseSettings):
     statement_timeout_ms: int = Field(default=3000, ge=1)
     auth_enabled: bool = False
     legacy_import_enabled: bool = False
+    legacy_cutover_origin: str | None = None
     legacy_archive_retention_days: int | None = Field(default=None, ge=1, le=3650)
     catalog_database_url: SecretStr | None = None
 
