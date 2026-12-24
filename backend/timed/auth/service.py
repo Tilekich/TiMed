@@ -128,20 +128,34 @@ class Accounts:
 
     @staticmethod
     def _revoke(session: Session, issuer: str, session_hash: bytes) -> None:
+        Accounts._lock_session(session, issuer, session_hash)
         session.execute(text("""
             INSERT INTO auth.revoked_sessions(issuer, session_hash)
             VALUES (:issuer, :hash) ON CONFLICT DO NOTHING
         """), {"issuer": issuer, "hash": session_hash})
 
     @staticmethod
-    def _account(session: Session, identity: Identity, *, provision: bool) -> UUID:
-        params = {"issuer": identity.issuer, "subject": identity.subject}
+    def _lock_session(session: Session, issuer: str, session_hash: bytes) -> None:
+        session.execute(text("""
+            SELECT pg_advisory_xact_lock(hashtextextended(:issuer || ':' || encode(:hash, 'hex'), 0))
+        """), {"issuer": issuer, "hash": session_hash})
+
+    @staticmethod
+    def require_active(session: Session, identity: Identity, *, lock: bool = False) -> None:
+        session_hash = _digest(identity.session_id)
+        if lock:
+            Accounts._lock_session(session, identity.issuer, session_hash)
         if identity.expires_at <= time.time() or session.scalar(text("""
             SELECT EXISTS (
                 SELECT FROM auth.revoked_sessions WHERE issuer = :issuer AND session_hash = :hash
             )
-        """), {"issuer": identity.issuer, "hash": _digest(identity.session_id)}):
+        """), {"issuer": identity.issuer, "hash": session_hash}):
             raise InvalidIdentity()
+
+    @staticmethod
+    def _account(session: Session, identity: Identity, *, provision: bool) -> UUID:
+        Accounts.require_active(session, identity)
+        params = {"issuer": identity.issuer, "subject": identity.subject}
         if provision:
             query = text("SELECT auth.provision_account(:issuer, :subject, :name)")
             params["name"] = identity.display_name

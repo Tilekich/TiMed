@@ -82,7 +82,8 @@ const web = webEnabled ? createWebInventory({
 const migration = createMigrationPreview({
   store: localStore, openSheet, sheetHead,
   target: () => web?.migrationTarget(),
-  readTarget: (destination, signal) => web.readMigrationTarget(destination, signal)
+  readTarget: (destination, signal) => web.readMigrationTarget(destination, signal),
+  importTarget: (destination, signal, operation, body) => web.legacyImport(destination, signal, operation, body)
 });
 
 function loadState() {

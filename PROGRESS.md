@@ -1,5 +1,27 @@
 # TiMed - progress
 
+## 2026-12-24 - stage 5.3, transactional legacy import
+
+- `feature/legacy-import` started from `885a157d25b22788fba29ce778c795b4d259f246`.
+- Added revision `0007_legacy_import`, API and Web confirmation flow.
+  Used the existing inventory transaction/ACL lock, rechecked revocation
+  after lock acquisition, verified inventory and opening movements in the
+  transaction, and added an immutable receipt plus owner-only expiring
+  archive. Receipt uniqueness is one successful import per account.
+- First targeted PostgreSQL run: 7/7. Added transactional read-back,
+  target-cursor binding and fault/expiry regressions. Final PostgreSQL and
+  Keycloak suite 73/73; schema verification and Alembic rollback to
+  `0005_catalog_api` and `base` passed in disposable databases. Web
+  64/64 and both sequential Vite builds passed. Gitleaks found no leaks.
+- Edge HTTPS exercised consent, explicit month precision, loss of the
+  response after commit, replay, archive read and deletion, and unchanged
+  localStorage. Two batches produced one exact fractional `opening`.
+  Local preview and 36 viewport scenarios passed; no physical devices used.
+- Documented API/body limits and separately proposed retention terms.
+  Import is disabled by default and a plan with history requires an
+  explicit finite retention setting. Next: PR review and retention
+  decision; no production import, catalog publication or 5.4/6 work.
+
 ## 2026-12-24 - stage 5.2 merged on development
 
 - [PR #9](https://github.com/Tilekich/TiMed/pull/9) merged from approved

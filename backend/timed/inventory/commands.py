@@ -61,11 +61,11 @@ def _place_version(session: Session, scope: dict, place_id: UUID) -> int:
     return version
 
 
-def _expiry(expiry: Expiry | None) -> dict:
+def _expiry(expiry: Expiry | None, origin: str = "manual") -> dict:
     return {
         "expires_on": expiry.as_date() if expiry else None,
         "precision": expiry.precision if expiry else None,
-        "origin": "manual" if expiry else None,
+        "origin": origin if expiry else None,
     }
 
 
@@ -94,7 +94,7 @@ def _add_batch(session: Session, scope: dict, batch: BatchInput, batch_id: UUID,
           AND (CAST(:package AS uuid) IS NULL OR app.inventory_package_allowed(:market, :package))
         RETURNING version
     """), {
-        **scope, **_expiry(batch.expiry), "batch": batch_id, "item": item_id, "place": batch.place_id,
+        **scope, **_expiry(batch.expiry, scope["expiry_origin"]), "batch": batch_id, "item": item_id, "place": batch.place_id,
         "package": batch.catalog.package_id if batch.catalog else None,
         "market": batch.catalog.market if batch.catalog else None,
         "barcode": batch.local_barcode, "lot": batch.lot, "acquired": batch.acquired_on,
@@ -191,13 +191,16 @@ def _apply(session: Session, scope: dict, command: InventoryCommand) -> None:
             _change_batch(session, scope, command)
 
 
-def execute_command(session: Session, household_id: UUID, command: InventoryCommand) -> CommandResult:
+def execute_command(session: Session, household_id: UUID, command: InventoryCommand, *,
+                    expiry_origin: str = "manual") -> CommandResult:
     scope = {"household": household_id, "cabinet": command.cabinet_id,
-             "entity": command.entity_id, "command": command.command_id}
+             "entity": command.entity_id, "command": command.command_id, "expiry_origin": expiry_origin}
     excluded = {"command_id"}
     if isinstance(command, UpdateBatch) and "expiry" not in command.model_fields_set:
         excluded.add("expiry")
     payload = {"household_id": str(household_id), **command.model_dump(mode="json", exclude=excluded)}
+    if expiry_origin != "manual":
+        payload["expiry_origin"] = expiry_origin
     request_hash = sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     created = session.scalar(text("""
         INSERT INTO sync.commands (id, household_id, actor_id, request_hash, status)

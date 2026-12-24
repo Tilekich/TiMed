@@ -51,8 +51,8 @@ export function createServerAdapter({
 } = {}) {
   let busy = false;
 
-  async function request(path, { body, signal } = {}) {
-    const writing = body !== undefined;
+  async function request(path, { body, signal, method = body === undefined ? 'GET' : 'POST', legacy = false } = {}) {
+    const writing = method !== 'GET';
     const controller = new AbortController();
     const abort = () => controller.abort();
     if (signal?.aborted) abort();
@@ -63,9 +63,9 @@ export function createServerAdapter({
     try {
       response = await fetcher(path, {
         credentials: 'same-origin', cache: 'no-store', redirect: 'error',
-        signal: controller.signal,
-        ...(writing ? {
-          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
+        signal: controller.signal, ...(writing ? { method } : {}),
+        ...(body !== undefined ? {
+          headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
         } : {})
       });
       result = await response.json().catch(() => null);
@@ -75,6 +75,14 @@ export function createServerAdapter({
     } finally {
       clearTimeout(timeout);
       signal?.removeEventListener('abort', abort);
+    }
+    if (legacy) {
+      if (method === 'DELETE' && response.status === 204) return {};
+      if (!response.ok || !result || typeof result !== 'object') {
+        throw new ApiError(response.status, typeof result?.detail === 'string' ? result.detail : 'unavailable',
+          { uncertain: method === 'POST' && response.status >= 500 });
+      }
+      return result;
     }
     if (writing) {
       const matched = result?.command_id === body.command_id && result?.entity_id === body.entity_id;
@@ -174,6 +182,18 @@ export function createServerAdapter({
     },
     movements: (profile, cabinet, id, cursor, signal) =>
       request(query(`${cabinetPath(profile, cabinet)}/batches/${encodeURIComponent(id)}/movements`, cursor || {}), { signal }),
+    legacyImport(profile, cabinet, operation, body, signal) {
+      const path = `${cabinetPath(profile, cabinet)}/legacy-import`;
+      const options = { body, signal, legacy: true };
+      switch (operation) {
+        case 'preview': return request(`${path}/preview`, options);
+        case 'commit':
+        case 'status': return request(path, options);
+        case 'history': return request(`${path}/history`, options);
+        case 'delete-history': return request(`${path}/history`, { ...options, method: 'DELETE' });
+        default: throw new Error('Unknown legacy import operation');
+      }
+    },
     search: (params, signal) => request(query('/v1/catalog/search', params), { signal }),
     product: (id, params, signal) => request(query(`/v1/catalog/products/${encodeURIComponent(id)}`, params), { signal }),
     package: (id, market, signal) => request(query(`/v1/catalog/packages/${encodeURIComponent(id)}`, { market }), { signal }),

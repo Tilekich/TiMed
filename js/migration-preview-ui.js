@@ -1,5 +1,6 @@
 import { MIGRATION_SOURCES, readMigrationSource, previewProfile, createMigrationBackup, totalsByUnit } from './migration-preview.js';
-import { escapeHtml as E } from './utils.js';
+import { makeLegacyImportPlan } from './legacy-import.js';
+import { escapeHtml as E, monthEnd } from './utils.js';
 
 const show = (value, missing = '—') =>
   (typeof value === 'string' && value !== '') || typeof value === 'number' ? E(value) : missing;
@@ -54,16 +55,56 @@ function serverReport(inventory) {
     <p>Сводки показаны отдельно. Партии и места автоматически не сопоставляются.</p>`;
 }
 
-export function createMigrationPreview({ store, openSheet, sheetHead, target, readTarget }) {
+function importOptions(report) {
+  if (report.errors.length) return '<p class="sheet__note">Импорт недоступен, пока есть ошибки локальной сверки.</p>';
+  return `
+    <h3>Импорт в пустую личную аптечку</h3>
+    <p class="sheet__note">После согласия сервер получит проверяемые поля выбранного профиля. История попадёт
+      в закрытый архив; напоминания останутся локально.</p>
+    ${report.batches.map((row, offset) => row.exp && !row.expiryPrecision ? `
+      <label class="field"><span class="field__label">Точность срока партии №${offset + 1}: ${show(row.name)} · ${show(row.exp)}</span>
+        <select data-legacy-precision="${offset}"><option value="">Выберите точность</option><option value="day">День</option>
+          ${monthEnd(row.exp.slice(0, 7)) === row.exp ? '<option value="month">Месяц</option>' : ''}
+        </select>
+      </label>` : '').join('')}
+    <label class="sheet__note"><input id="legacy-consent" type="checkbox"> Согласен отправить выбранные данные для серверной проверки</label>
+    <button class="btn btn--ghost" type="button" data-action="legacy-preview">Проверить план импорта</button>
+    <div id="legacy-prepared"></div>`;
+}
+
+function importSummary(summary) {
+  const historyCount = Object.values(summary.archive).reduce((count, entries) => count + entries, 0);
+  return `<p>Мест: ${E(summary.places)} · партий: ${E(summary.batches)} · начальных движений: ${E(summary.opening_movements)} ·
+    записей архива: ${E(historyCount)} · напоминаний останется локально: ${E(summary.reminders_left_local)}</p>
+    ${totals(Object.entries(summary.totals).map(([unit, qty]) => ({ unit, qty })))}`;
+}
+
+const importErrors = {
+  legacy_import_unavailable: 'Импорт недоступен на этом сервере.',
+  cabinet_not_empty: 'Целевая аптечка уже содержит данные. Импорт в неё недоступен.',
+  archive_policy_required: 'Срок хранения архива не настроен. Данные не импортированы.',
+  already_imported: 'Импорт для этого аккаунта уже выполнен. Проверьте квитанцию.',
+  invalid_plan: 'Сервер отклонил состав плана. Проверьте обязательные данные и их формат.',
+  payload_too_large: 'Размер плана превышает ограничение сервера.',
+  confirmation_changed: 'Источник, данные или цель изменились. Проверьте план заново.',
+  confirmation_expired: 'Подтверждение устарело. Проверьте план заново.',
+  import_not_found: 'Квитанция по этой аптечке не найдена.',
+  history_not_found: 'Архив удалён, отсутствует или срок хранения истёк.'
+};
+
+export function createMigrationPreview({ store, openSheet, sheetHead, target, readTarget, importTarget }) {
   const $ = (id) => document.getElementById(id);
   let source;
   let controller;
   let destination;
+  let report;
+  let prepared;
 
   function clearSource() {
     controller?.abort();
     controller = null;
     source = null;
+    report = prepared = null;
   }
 
   function clear() {
@@ -79,6 +120,8 @@ export function createMigrationPreview({ store, openSheet, sheetHead, target, re
     profile.replaceChildren(new Option('Выберите профиль', ''));
     $('migration-output').replaceChildren();
     $('migration-target-output').replaceChildren();
+    $('legacy-import-options').replaceChildren();
+    $('legacy-import-result').replaceChildren();
     $('migration-target').disabled = true;
     try {
       source = readMigrationSource(store, sourceKey);
@@ -122,6 +165,9 @@ export function createMigrationPreview({ store, openSheet, sheetHead, target, re
         Подтвердить цель и сверить только чтением
       </button>
       <div id="migration-target-output" class="migration-report"></div>
+      <div id="legacy-import-options"></div>
+      ${confirmedCabinet ? `<button class="btn btn--ghost" type="button" data-action="legacy-status">Проверить квитанцию импорта</button>` : ''}
+      <div id="legacy-import-result" class="migration-report"></div>
     `);
     destination = confirmedCabinet;
     load();
@@ -132,11 +178,19 @@ export function createMigrationPreview({ store, openSheet, sheetHead, target, re
     else if (element.id === 'migration-profile') {
       if (!revalidate()) return true;
       controller?.abort();
+      report = prepared = null;
       $('migration-output').replaceChildren();
       $('migration-target-output').replaceChildren();
+      $('legacy-import-options').replaceChildren();
+      $('legacy-import-result').replaceChildren();
       $('migration-status').textContent = '';
       $('migration-target').disabled = true;
       $('migration-preview').disabled = $('migration-backup').disabled = element.value === '';
+    } else if (element.matches('[data-legacy-precision], #legacy-consent')) {
+      controller?.abort();
+      prepared = null;
+      $('legacy-prepared').replaceChildren();
+      $('migration-status').textContent = 'Проверьте план после изменения выбора.';
     } else return false;
     return true;
   }
@@ -165,7 +219,12 @@ export function createMigrationPreview({ store, openSheet, sheetHead, target, re
         output.replaceChildren();
         targetOutput.replaceChildren();
         $('migration-target').disabled = true;
-        output.innerHTML = localReport(previewProfile(source, index));
+        report = prepared = null;
+        $('legacy-import-options').replaceChildren();
+        $('legacy-import-result').replaceChildren();
+        report = previewProfile(source, index);
+        output.innerHTML = localReport(report);
+        if (destination) $('legacy-import-options').innerHTML = importOptions(report);
         status.textContent = 'Локальная сверка завершена.';
         $('migration-target').disabled = !destination;
       } else if (action === 'migration-backup') {
@@ -191,6 +250,95 @@ export function createMigrationPreview({ store, openSheet, sheetHead, target, re
     }
   }
 
+  function showReceipt(result) {
+    $('legacy-import-result').innerHTML = `<h3>Квитанция импорта</h3>
+      <p>№ ${E(result.import_id)}. Исходные данные сохранены.</p>${importSummary(result.summary)}
+      <button class="btn btn--ghost" type="button" data-action="legacy-history">Открыть закрытый архив</button>
+      <button class="btn btn--ghost" type="button" data-action="legacy-delete-history">Удалить архив истории</button>
+      <div id="legacy-history-output"></div>`;
+  }
+
+  function showHistory(result) {
+    const { purchases, intakes, barcodes, fiscal_receipts } = result.history;
+    $('legacy-history-output').innerHTML = `<h3>Закрытый архив</h3>
+      <p>Доступен до ${show(result.expires_at)}.</p>
+      ${section('Покупки', purchases.map((row) => `${show(row.date)} · ${show(row.name)} · ${show(row.qty)} ${show(row.unit)}`))}
+      ${section('Приёмы', intakes.map((row) => `${show(row.date)} · ${show(row.time)} · ${show(row.qty)} [${show(row.med_id)}]`))}
+      ${section('Привязки', barcodes.map((row) => `${show(row.barcode)} · ${show(row.name)} · ${show(row.unit)}`))}
+      ${section('Отпечатки чеков', fiscal_receipts.map((entry) => show(entry)))}`;
+  }
+
+  async function runImport(operation) {
+    if (!destination) return;
+    const requiresSource = operation === 'preview' || operation === 'commit';
+    if (requiresSource && (!revalidate() || !report)) return;
+    const status = $('migration-status');
+    if (operation === 'preview' && !$('legacy-consent')?.checked) {
+      status.textContent = 'Подтвердите согласие на отправку выбранных данных.';
+      return;
+    }
+    if (operation === 'commit' && !prepared) return;
+    if (operation === 'delete-history' && !window.confirm('Удалить закрытый архив? Остатки и квитанция сохранятся.')) return;
+    controller?.abort();
+    controller = new AbortController();
+    const signal = controller.signal;
+    const current = destination;
+    const controls = Array.from(document.querySelectorAll('[data-action^="legacy-"]'));
+    controls.forEach((button) => { button.disabled = true; });
+    status.textContent = 'Проверяем подтверждённую личную аптечку…';
+    try {
+      if (operation === 'preview') {
+        prepared = null;
+        $('legacy-prepared').replaceChildren();
+        const precisions = new Map(Array.from(document.querySelectorAll('[data-legacy-precision]'),
+          (node) => [Number(node.dataset.legacyPrecision), node.value]));
+        const plan = await makeLegacyImportPlan(source, Number($('migration-profile').value), report, precisions);
+        if (signal.aborted || !revalidate()) return;
+        const result = await importTarget(current, signal, 'preview', plan);
+        if (signal.aborted || !revalidate()) return;
+        if (typeof result.confirmation !== 'string' || typeof result.import_id !== 'string') {
+          throw new Error('Сервер не вернул подтверждение плана.');
+        }
+        prepared = { importId: result.import_id, submission: { plan, confirmation: result.confirmation } };
+        $('legacy-prepared').innerHTML = `<h3>Проверенный план</h3>${importSummary(result.summary)}
+          ${result.archive_days === null ? '' : `<p>Срок доступности архива: ${E(result.archive_days)} дн.</p>`}
+          <button class="btn btn--primary" type="button" data-action="legacy-commit">Подтвердить импорт</button>`;
+        status.textContent = 'План проверен. Для записи данных нужно отдельное подтверждение.';
+      } else {
+        const result = await importTarget(current, signal, operation, operation === 'commit' ? prepared.submission : undefined);
+        if (signal.aborted || (requiresSource && !revalidate())) return;
+        if (operation === 'delete-history') {
+          $('legacy-history-output')?.replaceChildren();
+          status.textContent = 'Запрос на удаление архива выполнен.';
+        } else if (operation === 'history') {
+          showHistory(result);
+          status.textContent = 'Закрытый архив прочитан.';
+        } else {
+          if (result.status !== 'applied' || typeof result.import_id !== 'string' ||
+              (operation === 'commit' && result.import_id !== prepared.importId)) {
+            throw new Error('Сервер не подтвердил квитанцию импорта.');
+          }
+          showReceipt(result);
+          if (operation === 'commit') {
+            prepared = null;
+            $('legacy-import-options').replaceChildren();
+          }
+          status.textContent = 'Импорт подтверждён сервером. TiMed не переключал выбранный режим.';
+        }
+      }
+    } catch (error) {
+      if (signal.aborted || (requiresSource && !revalidate())) return;
+      status.textContent = importErrors[error.reason] || (operation === 'commit'
+        ? 'Результат не подтверждён. Проверьте квитанцию или повторите то же подтверждение.'
+        : error.status ? 'Не удалось выполнить действие. Проверьте сессию.' : error.message);
+    } finally {
+      // Cancellation on a selector change can leave the status button in the existing sheet.
+      if (controller?.signal === signal || signal.aborted) {
+        controls.forEach((button) => { if (button.isConnected) button.disabled = false; });
+      }
+    }
+  }
+
   return {
     open, clear, change, revalidate,
     storageChanged(event) {
@@ -203,6 +351,9 @@ export function createMigrationPreview({ store, openSheet, sheetHead, target, re
     action(action) {
       if (action === 'migration-open') open();
       else if (['migration-preview', 'migration-backup', 'migration-target'].includes(action)) void run(action);
+      else if (['legacy-preview', 'legacy-commit', 'legacy-status', 'legacy-history', 'legacy-delete-history'].includes(action)) {
+        void runImport(action.slice('legacy-'.length));
+      }
       else return false;
       return true;
     }

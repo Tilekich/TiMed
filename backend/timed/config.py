@@ -51,6 +51,8 @@ class Settings(DatabaseSettings):
     pool_timeout_seconds: int = Field(default=3, ge=1)
     statement_timeout_ms: int = Field(default=3000, ge=1)
     auth_enabled: bool = False
+    legacy_import_enabled: bool = False
+    legacy_archive_retention_days: int | None = Field(default=None, ge=1, le=3650)
     catalog_database_url: SecretStr | None = None
 
     validate_url = field_validator("database_url")(_validate_url)
