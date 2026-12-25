@@ -52,7 +52,7 @@ jobs:
           sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
           sudo apt-get install -y --no-install-recommends postgresql-17
       - run: python -m pip install -r backend/requirements-test.txt
-      - name: Start a disposable cluster with separate logins
+      - name: Start a disposable cluster, check the design schema, create logins
         run: |
           set -eu
           # The password lives only in this job and guards synthetic data.
@@ -65,7 +65,13 @@ jobs:
           "$PG_BIN/pg_ctl" -D "$RUNNER_TEMP/pg" -w -l "$RUNNER_TEMP/pg.log" \
             -o "-p $PGPORT -c listen_addresses=127.0.0.1 -c unix_socket_directories=$RUNNER_TEMP" start
           export PGPASSWORD="$password" PGUSER=postgres
-          "$PG_BIN/psql" -X -q -v ON_ERROR_STOP=1 -d postgres -f database/roles.sql -f database/catalog_role.sql
+          sql() { "$PG_BIN/psql" -X -q -v ON_ERROR_STOP=1 "$@"; }
+          # The design schema creates its own roles, so it is checked first and removed again.
+          sql -d postgres -c 'CREATE DATABASE timed_design'
+          sql -d timed_design -f database/schema.sql -f database/verify.sql -f database/verify_data.sql
+          sql -d postgres -c 'DROP DATABASE timed_design'
+          echo "SELECT format('DROP ROLE %I', rolname) FROM pg_roles WHERE rolname LIKE 'timed\_%' \gexec" | sql -d postgres
+          sql -d postgres -f database/roles.sql -f database/catalog_role.sql
           {
             for login in owner api stager reader; do
               echo "CREATE ROLE timed_$login LOGIN NOSUPERUSER NOBYPASSRLS PASSWORD '$password';"
@@ -77,8 +83,7 @@ jobs:
               echo "GRANT CONNECT ON DATABASE $name TO timed_api, timed_reader;"
               echo "GRANT CONNECT, TEMPORARY ON DATABASE $name TO timed_stager;"
             done
-            echo "CREATE DATABASE timed_design;"
-          } | "$PG_BIN/psql" -X -q -v ON_ERROR_STOP=1 -d postgres
+          } | sql -d postgres
           url() { echo "postgresql+psycopg://timed_$1:$password@$PGHOST:$PGPORT/$2?sslmode=disable"; }
           {
             echo "PGPASSWORD=$password"
@@ -89,10 +94,6 @@ jobs:
             echo "TIMED_TEST_RESTORE_DATABASE_URL=$(url owner timed_test_restore)"
             echo "TIMED_TEST_PG_BIN=$PG_BIN"
           } >> "$GITHUB_ENV"
-      - name: Check the design schema
-        run: |
-          "$PG_BIN/psql" -X -q -v ON_ERROR_STOP=1 -U postgres -d timed_design \
-            -f database/schema.sql -f database/verify.sql -f database/verify_data.sql
       # Keycloak needs its own server, so its test stays a separate manual check.
       - run: python -m pytest -q -rs -p no:cacheprovider
         working-directory: backend

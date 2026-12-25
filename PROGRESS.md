@@ -24,7 +24,9 @@
   all its checks, refuses a filled database, and now proves that an unbalanced intake is
   refused because of the ledger.
 - New `.github/workflows/tests.yml` runs Web tests, both builds and the backend suite on
-  PostgreSQL 17 for pull requests.
+  PostgreSQL 17 for pull requests. Its first run failed before the backend tests: the
+  design schema creates roles that the job had already created. The schema is now
+  checked first.
 - Checks on disposable PostgreSQL 17: backend 126 passed in four groups, plus Keycloak
   26.8.4 1/1 and the catalog speed test; `verify.sql` on the bare schema and on `0009`;
   `0008 → 0009 → 0008` gives the same schema; backup, restore and `verify_data.sql` on
