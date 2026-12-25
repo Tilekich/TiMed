@@ -15,9 +15,13 @@ HTML, CSS, JavaScript и Vite. Готовы учёт домашней аптеч
 - Сервер: `backend/timed/inventory/schedule.py`, `schedule_routes.py`, `legacy_schedule.py`.
 - Web: `js/web-schedule-ui.js`, `js/schedule-transfer.js`, шаг переноса в
   `js/migration-preview-ui.js`.
-- `TIMED_SCHEDULE_ENABLED` по умолчанию выключен. Production не изменялся.
+- Режимы `TIMED_SCHEDULE_MODE`: `off` (по умолчанию), `read_only`, `on`. Production не
+  изменялся.
+- Заполненную базу до и после миграции проверяет `database/verify_data.sql`.
+- Замечания первого независимого ревью исправлены, на каждое есть регрессионный тест:
+  `backend/tests/test_schedule_regressions.py` и `tests/web-schedule.test.js`.
 
-Дальше: независимое ревью и решение о слиянии. Этап 6.2 (чеки) не начат. До 6.4 после
+Дальше: повторное независимое ревью и решение о слиянии. Этап 6.2 (чеки) не начат. До 6.4 после
 переноса 5.4 писать может только один браузер. До пилота нужны сроки хранения истории
 приёмов и управление семейной аптечкой (6.5).
 
