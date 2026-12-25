@@ -7,4 +7,5 @@ joserfc==1.8.0
 psycopg[binary]==3.3.10
 pydantic-settings==2.16.4
 SQLAlchemy==2.0.59
+tzdata==2026.6
 uvicorn==0.58.0

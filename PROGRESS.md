@@ -12,7 +12,14 @@
 - Checks on disposable PostgreSQL 17: the 84 earlier backend tests passed on
   `0009` without changes; the unmodified `verify.sql` passed (`ROLLBACK`);
   `0009 → 0008 → 0009 → base → 0009` passed. Web 86/86 and the default build passed.
-- Next: commands for plans, times and intakes.
+- `backend/timed/inventory/schedule.py` and `schedule_routes.py`: plan, time and
+  intake commands through the existing command protocol, plus `GET /plans`,
+  `GET /intakes` and `GET /intakes/{id}/events`. `changes.py` holds the version
+  and ledger helpers moved out of `commands.py`. `TIMED_SCHEDULE_ENABLED` is off
+  by default; `resolve_only` works regardless. `tests/test_schedule.py`: 11/11.
+- A take does not carry a batch version: the dose is fixed by the plan and the
+  batch is checked under the lock. The version of the intake itself is required.
+- Next: transfer of local reminders.
 
 ## 2026-12-25 - repository security hardening, review pending
 

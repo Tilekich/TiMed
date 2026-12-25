@@ -7,17 +7,12 @@ from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from timed.inventory import schedule
+from timed.inventory.changes import CommandFailure, add_movement, expect, set_expected
 from timed.inventory.models import (
     AddBatch, BatchInput, ChangeStock, CommandResult, CreateItem, CreatePlace, DeletePlace,
-    Expiry, InventoryCommand, RenamePlace, UpdateBatch,
+    Expiry, InventoryCommand, RenamePlace, ScheduleCommand, UpdateBatch,
 )
-
-
-class CommandFailure(Exception):
-    def __init__(self, reason: str, server_version: int = 0):
-        self.reason = reason
-        self.server_version = server_version
-
 
 ERROR_STATUS = {
     "not_found": 404,
@@ -29,7 +24,9 @@ ERROR_STATUS = {
     "insufficient_stock": 409,
     "stock_limit": 409,
     "command_not_applied": 409,
+    **schedule.ERROR_STATUS,
 }
+ENTITY_TYPES = {"place": "places", "item": "items", "plan": "plans", "slot": "slots", "intake": "occurrences"}
 
 
 def require_cabinet(session: Session, household_id: UUID, cabinet_id: UUID) -> None:
@@ -39,16 +36,6 @@ def require_cabinet(session: Session, household_id: UUID, cabinet_id: UUID) -> N
     """), {"household": household_id, "cabinet": cabinet_id})
     if exists is None:
         raise CommandFailure("not_found")
-
-
-def _set_expected(session: Session, entity_id: UUID, version: int) -> None:
-    session.execute(text("SELECT sync.expect_version(:id, :version)"), {"id": entity_id, "version": version})
-
-
-def _expect(session: Session, entity_id: UUID, version: int, current: int) -> None:
-    if version != current:
-        raise CommandFailure("stale_version", current)
-    _set_expected(session, entity_id, version)
 
 
 def _place_version(session: Session, scope: dict, place_id: UUID) -> int:
@@ -68,13 +55,6 @@ def _expiry(expiry: Expiry | None, origin: str = "manual") -> dict:
         "precision": expiry.precision if expiry else None,
         "origin": origin if expiry else None,
     }
-
-
-def _movement(session: Session, scope: dict, batch_id: UUID, kind: str, delta: Decimal) -> None:
-    session.execute(text("""
-        INSERT INTO app.movements (household_id, batch_id, command_id, line_no, kind, delta, occurred_at)
-        VALUES (:household, :batch, :command, 1, :kind, :delta, statement_timestamp())
-    """), {**scope, "batch": batch_id, "kind": kind, "delta": delta})
 
 
 def _add_batch(session: Session, scope: dict, batch: BatchInput, batch_id: UUID, item_id: UUID) -> None:
@@ -109,13 +89,13 @@ def _add_batch(session: Session, scope: dict, batch: BatchInput, batch_id: UUID,
         raise CommandFailure("catalog_not_available")
     quantity = Decimal(batch.opening_quantity)
     if quantity:
-        _set_expected(session, batch_id, version)
-        _movement(session, scope, batch_id, "opening", quantity)
+        set_expected(session, batch_id, version)
+        add_movement(session, scope, batch_id, "opening", quantity)
 
 
 def _change_place(session: Session, scope: dict, command: RenamePlace | DeletePlace) -> None:
     version = _place_version(session, scope, command.entity_id)
-    _expect(session, command.entity_id, command.base_version, version)
+    expect(session, command.entity_id, command.base_version, version)
     if isinstance(command, RenamePlace):
         session.execute(text("""
             UPDATE app.places SET name = :name WHERE household_id = :household AND id = :entity
@@ -140,7 +120,7 @@ def _change_batch(session: Session, scope: dict, command: UpdateBatch | ChangeSt
     """), scope).one_or_none()
     if row is None:
         raise CommandFailure("not_found")
-    _expect(session, command.entity_id, command.base_version, row.version)
+    expect(session, command.entity_id, command.base_version, row.version)
     if isinstance(command, UpdateBatch):
         if command.place_id is not None:
             _place_version(session, scope, command.place_id)
@@ -164,7 +144,7 @@ def _change_batch(session: Session, scope: dict, command: UpdateBatch | ChangeSt
         raise CommandFailure("insufficient_stock", row.version)
     if balance >= 10**15:
         raise CommandFailure("stock_limit", row.version)
-    _movement(session, scope, command.entity_id, "purchase" if credit else "adjust", delta)
+    add_movement(session, scope, command.entity_id, "purchase" if credit else "adjust", delta)
 
 
 def _apply(session: Session, scope: dict, command: InventoryCommand) -> None:
@@ -190,6 +170,8 @@ def _apply(session: Session, scope: dict, command: InventoryCommand) -> None:
             _add_batch(session, scope, command.batch, command.entity_id, command.item_id)
         case UpdateBatch() | ChangeStock():
             _change_batch(session, scope, command)
+        case ScheduleCommand():
+            schedule.apply(session, scope, command)
 
 
 def execute_command(session: Session, household_id: UUID, command: InventoryCommand, *,
@@ -237,7 +219,7 @@ def execute_command(session: Session, household_id: UUID, command: InventoryComm
     status = "applied"
     if failure is not None:
         status = "conflict" if ERROR_STATUS[failure.reason] == 409 else "rejected"
-        entity_type = {"place": "places", "item": "items"}.get(command.kind.split(".")[0], "batches")
+        entity_type = ENTITY_TYPES.get(command.kind.split(".")[0], "batches")
         session.execute(text("""
             INSERT INTO sync.conflicts (command_id, entity, entity_id, base_version, server_version, reason)
             VALUES (:command, :entity_type, :entity, :base, :server, :reason)

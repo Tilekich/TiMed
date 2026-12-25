@@ -51,6 +51,7 @@ class Settings(DatabaseSettings):
     pool_timeout_seconds: int = Field(default=3, ge=1)
     statement_timeout_ms: int = Field(default=3000, ge=1)
     auth_enabled: bool = False
+    schedule_enabled: bool = False
     legacy_import_enabled: bool = False
     legacy_cutover_origin: str | None = None
     legacy_archive_retention_days: int | None = Field(default=None, ge=1, le=3650)

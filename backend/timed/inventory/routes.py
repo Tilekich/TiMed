@@ -11,7 +11,7 @@ from timed.auth.routes import get_accounts, request_identity
 from timed.inventory.commands import CommandFailure, ERROR_STATUS, execute_command, require_cabinet
 from timed.inventory.models import (
     Batch, Cabinet, CommandResult, InvalidCommandRequest, InventoryCommand, InventoryError, Item, MovementPage,
-    Page, Place, Unit,
+    Page, Place, ScheduleCommand, Unit,
 )
 from timed.legacy_cutover import inventory_writer_allowed
 
@@ -197,6 +197,10 @@ def command(request: Request, response: Response, household_id: UUID, body: Inve
         if resolve_only:
             require_cabinet(session, household_id, body.cabinet_id)
             result = execute_command(session, household_id, body, resolve_only=True)
+        elif isinstance(body, ScheduleCommand) and not request.app.state.schedule_enabled:
+            # Not recorded: a command sent earlier keeps its outcome, available through resolve_only.
+            result = CommandResult(command_id=body.command_id, entity_id=body.entity_id, status="conflict",
+                                   reason="schedule_unavailable")
         elif inventory_writer_allowed(request, session, household_id, body.cabinet_id):
             result = execute_command(session, household_id, body)
         else:
