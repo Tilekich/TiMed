@@ -1,6 +1,6 @@
 # TiMed - progress
 
-## 2026-12-25 - stage 6.1, server schedule (in progress)
+## 2026-12-25 - stage 6.1, server schedule, review pending
 
 - Branch `feature/schedule` from `development@6a75ceac01eb8f8edbbf1fb0b99e44e18e287c2b`.
   Stage 6.1 was approved after an independent review of the plan. No merge,
@@ -40,7 +40,19 @@
   before the plan, a second account, keyboard, widths 320-1440. It found one bug
   that unit tests missed: a field named `item` is shadowed by
   `form.elements.item`, so no plan could be created. Fixed.
-- Next: documentation, final checks, Draft PR.
+- Rollback with real rows in all six schedule tables: flag off, then the server from
+  `6a75cea` on `0009`, then the new server again. Stock reads, credits, debits and
+  the import receipt worked at each level and no schedule row changed. Schedule
+  functions were unavailable (409/404, old server 404/422). After the return the old
+  command replayed without a second debit and undo worked. So data survives, but
+  users who switched have no schedule while the old version runs.
+- Final checks: backend 108 passed in three groups plus Keycloak 26.8.4 1/1 on `0009`;
+  catalog speed test passed separately; `verify.sql` and the migration cycle passed;
+  Web 95/95; both Vite builds; viewport audit 36 rows without errors.
+- Not verified: physical phones, a real screen reader, PostgreSQL TLS.
+- Docs: new `docs/SCHEDULE_API.md`; roadmap split into 6.1-6.5; HANDOFF and related
+  documents updated. Last code commit: `b54815a`.
+- Next: independent review of the Draft PR. Do not start 6.2 or merge without approval.
 
 ## 2026-12-25 - repository security hardening, review pending
 
