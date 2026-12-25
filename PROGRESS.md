@@ -19,7 +19,16 @@
   by default; `resolve_only` works regardless. `tests/test_schedule.py`: 11/11.
 - A take does not carry a batch version: the dose is fixed by the plan and the
   batch is checked under the lock. The version of the intake itself is required.
-- Next: transfer of local reminders.
+- `backend/timed/legacy_schedule.py`: transfer of local reminders after the 5.4
+  cutover. Marks before the transfer are stored as `imported` or `declared` and
+  never create stock movements; each reminder moves once. The user chooses all
+  history or only the transition day.
+- `tests/test_schedule_database.py` 8/8 and `tests/test_legacy_schedule.py` 5/5:
+  direct concurrent debits, foreign keys, version growth, account erasure,
+  refused downgrade, backup and restore, forged input, midnight replay, and the
+  cutover barrier for every new command. Backend in total: 108 passed;
+  Keycloak and the catalog speed test were not run yet.
+- Next: Web schedule screens.
 
 ## 2026-12-25 - repository security hardening, review pending
 

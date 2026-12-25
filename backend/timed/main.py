@@ -16,6 +16,7 @@ from timed.inventory.routes import router as inventory_router
 from timed.inventory.schedule_routes import router as schedule_router
 from timed.legacy_import import MAX_PARALLEL_SUBMISSIONS, router as legacy_import_router
 from timed.legacy_cutover import router as legacy_cutover_router
+from timed.legacy_schedule import router as legacy_schedule_router
 
 
 def create_app(
@@ -63,6 +64,7 @@ def create_app(
     app.include_router(schedule_router)
     app.include_router(legacy_import_router)
     app.include_router(legacy_cutover_router)
+    app.include_router(legacy_schedule_router)
     app.add_exception_handler(InvalidIdentity, invalid_identity_response)
     app.add_exception_handler(ProviderUnavailable, unavailable_response)
     return app
