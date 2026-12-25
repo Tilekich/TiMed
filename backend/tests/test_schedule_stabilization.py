@@ -124,7 +124,8 @@ def test_partial_counting_and_withdrawing_the_mark(hand, stock, dose, debits, af
     plans = hand.plans
     _, item, batch = hand.api.start_stock(stock)
     _, slot = plans.plan(item, dose=dose)
-    seen = [hand.debit(batch, quantity) for quantity in debits]
+    # Different moments: entries follow the order of the decreases.
+    seen = [hand.debit(batch, quantity, at=MIDDAY + timedelta(minutes=minute)) for minute, quantity in enumerate(debits)]
     decreased, before = hand.balance(batch), len(hand.ledger(batch))
     # The amounts differ from the dose, so the user has to confirm how they are split.
     plans.refuse(plans.take(slot, day(), batch, **answers(same=seen)), 409, "partial_count_unconfirmed")

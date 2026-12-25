@@ -26,6 +26,8 @@
 - Edge: 30 checks across a real midnight with two profiles, one of them offline, plus the
   earlier scenarios (46 + 35 + 30). Screenshots exposed a broken frame around wrapped
   confirmations and a stale balance beside the question; both are fixed.
+- The first CI run failed on one new test that gave two decreases the same moment and
+  expected a fixed order. Only the test was wrong; the schema digest matches on Linux.
 - Speed on 300,000 ledger rows: finding the decreases takes about 0.3 s.
 - Limits: a decrease made after the dose only gets a reminder; leaving the tab still
   clears open forms for privacy; server code `336b8ac` does not have the new protection,
