@@ -35,7 +35,10 @@ export function createWebInventory({ api, store, ui, cutoverEnabled, fence }) {
   let journal;
   let suspended = false;
   const reads = new WeakMap();
-  const schedule = createScheduleUI({ api, ui, session: () => session, submitCommand, readInto });
+  const schedule = createScheduleUI({ api, ui, session: () => session, submitCommand, readInto,
+    reload: () => { const origin = session; void reload(origin).catch((error) => clearIfUnauthorized(error, origin)); } });
+  // A page left open past midnight must not keep offering yesterday's doses.
+  setInterval(() => { if (mode === 'server' && !writing) schedule.rollover(); }, 60000).unref?.();
 
   function modeHint(value) {
     try {
@@ -390,7 +393,7 @@ export function createWebInventory({ api, store, ui, cutoverEnabled, fence }) {
         <button class="btn btn--ghost" type="button" data-action="edit-med" data-id="${E(batch.id)}">Срок и место</button>
         <button class="btn btn--ghost" type="button" data-action="server-add-batch" data-id="${E(batch.id)}">Добавить партию</button>
         <button class="btn btn--ghost" type="button" data-action="server-history" data-id="${E(batch.id)}">История движений</button>
-        ${schedule.enabled() ? `<button class="btn btn--ghost" type="button" data-action="schedule-new" data-item="${E(batch.itemId)}">Запланировать приём</button>` : ''}
+        ${schedule.writable() ? `<button class="btn btn--ghost" type="button" data-action="schedule-new" data-item="${E(batch.itemId)}">Запланировать приём</button>` : ''}
       </div>`);
   }
 
@@ -595,7 +598,7 @@ export function createWebInventory({ api, store, ui, cutoverEnabled, fence }) {
     migrationTarget() {
       if (!session?.cabinet) return null;
       return { ...destinationFor(session.profile, session.cabinet), cutover: session.cutover,
-        schedule: schedule.enabled() };
+        schedule: schedule.state };
     },
     readMigrationTarget: (destination, signal) =>
       withMigrationTarget(destination, signal, (profile, cabinet) => api.inventory(profile, cabinet, signal)),
@@ -656,6 +659,7 @@ export function createWebInventory({ api, store, ui, cutoverEnabled, fence }) {
       return true;
     },
     get scheduleVisible() { return schedule.visible; },
+    get movedToServer() { return ['active', 'read_only'].includes(session?.cutover.state); },
     renderSchedule: () => schedule.renderToday(),
     renderEntry, openLocal, exitLocal, signOut, banner, openBatch, openBatchForm, stock, scan, action, submit,
     savePlace(name, place, error) {

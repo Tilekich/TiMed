@@ -58,6 +58,9 @@ export function stockAmount(value, positive = false) {
   return amount;
 }
 
+// The server refused without recording the command, so its earlier copy may still have an outcome.
+const UNRECORDED = ['legacy_cutover_required', 'schedule_unavailable', 'schedule_read_only'];
+
 const pathFor = (profile) => `/v1/households/${encodeURIComponent(profile.personal_household_id)}`;
 const cabinetPath = (profile, cabinet) => `${pathFor(profile)}/cabinets/${encodeURIComponent(cabinet)}`;
 const query = (path, params) => `${path}?${new URLSearchParams(params)}`;
@@ -108,7 +111,7 @@ export function createServerAdapter({
       if (response.ok && matched && result.status === 'applied') return result;
       if (matched && ['conflict', 'rejected'].includes(result.status) && typeof result.reason === 'string'
           && [404, 409, 422].includes(response.status)) {
-        throw new ApiError(response.status, result.reason, { uncertain: ['legacy_cutover_required', 'schedule_unavailable'].includes(result.reason) });
+        throw new ApiError(response.status, result.reason, { uncertain: UNRECORDED.includes(result.reason) });
       }
       if (response.status === 422 && Array.isArray(result?.detail) && result.detail.length &&
           result.detail.every((issue) => issue?.loc?.[0] === 'body' && typeof issue.type === 'string')) {
@@ -233,8 +236,8 @@ export function createServerAdapter({
     },
     legacySchedule(profile, cabinet, operation, body, signal, browser) {
       const path = `${cabinetPath(profile, cabinet)}/legacy-schedule`;
-      if (!['status', 'transfer'].includes(operation)) throw new Error('Unknown schedule transfer operation');
-      return request(operation === 'status' ? `${path}/status` : path, { body, signal, browser, legacy: true });
+      if (!['status', 'transfer', 'resolve'].includes(operation)) throw new Error('Unknown schedule transfer operation');
+      return request(operation === 'transfer' ? path : `${path}/${operation}`, { body, signal, browser, legacy: true });
     },
     search: (params, signal) => request(query('/v1/catalog/search', params), { signal }),
     product: (id, params, signal) => request(query(`/v1/catalog/products/${encodeURIComponent(id)}`, params), { signal }),

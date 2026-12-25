@@ -19,7 +19,8 @@ export function describeReminders(report, transferred, today) {
     const days = marks.get(row.id) ?? [];
     const entry = {
       id: row.id, medId, time: row.time, name: medicine?.name ?? '', unit: medicine?.unit ?? '',
-      markedToday: days.includes(today), past: days.filter((day) => day < today).length, status: 'ready', dose: ''
+      markedToday: days.includes(today), past: days.filter((day) => day < today).length,
+      later: days.filter((day) => day > today).length, status: 'ready', dose: ''
     };
     try {
       entry.dose = canonical(stockAmount(row.dose, true));
@@ -63,8 +64,26 @@ export function countReminders(entries, selected) {
   return counts;
 }
 
+/**
+ * What happened to today's dose, asked about every time that has no local mark:
+ * open - not taken yet; counted - taken and already subtracted, before the import or by hand on the server;
+ * owed - taken but not subtracted yet, so it still has to be marked in TiMed.
+ */
+export const ANSWERS = ['open', 'counted', 'owed'];
+
+/** Medicines whose stock was decreased by hand today although no answer explains it. */
+export function unexplainedDebits(groups, selected, answers, debits) {
+  const asked = groups.flatMap((group) => group.entries).filter((entry) => selected.has(entry.id) && !entry.markedToday);
+  const explained = new Set(asked.filter((entry) => answers.get(entry.id) === 'counted').map((entry) => entry.medId));
+  const medicines = new Map(asked.map((entry) => [entry.medId, entry.name]));
+  return [...medicines].filter(([medId]) => !explained.has(medId) && debits.some((debit) => debit.med_id === medId))
+    .map(([medId, name]) => ({ medId, name }));
+}
+
 /** `split` holds the indexes of groups whose times become separate plans. */
-export function buildTransfer({ plan, groups, selected, split, counted, history, consent, zone, today, commandId }) {
+export function buildTransfer({
+  plan, groups, selected, split, answers, separate, debits, history, consent, zone, today, commandId
+}) {
   const chosen = groups.flatMap((group, index) => {
     const entries = group.entries.filter((entry) => selected.has(entry.id));
     const parts = split.has(index) ? entries.map((entry) => [entry]) : [entries];
@@ -75,11 +94,19 @@ export function buildTransfer({ plan, groups, selected, split, counted, history,
   const times = chosen.reduce((count, group) => count + group.reminders.length, 0);
   if (!times) throw new Error('Выберите хотя бы одно напоминание.');
   if (times > MAX_TIMES) throw new Error(`За один раз можно перенести не больше ${MAX_TIMES} напоминаний.`);
+  const entries = groups.flatMap((group) => group.entries).filter((entry) => selected.has(entry.id));
+  const silent = entries.find((entry) => !entry.markedToday && !ANSWERS.includes(answers.get(entry.id)));
+  if (silent) throw new Error(`Укажите, что с сегодняшним приёмом: ${silent.name}, ${silent.time}.`);
+  const puzzling = unexplainedDebits(groups, selected, answers, debits).find(({ medId }) => !separate.has(medId));
+  if (puzzling) {
+    throw new Error(`Сегодня на сервере вручную списано: ${puzzling.name}. Укажите, какой это приём, или подтвердите, что списание с ним не связано.`);
+  }
   if (!['all', 'transition_day'].includes(history)) throw new Error('Выберите, какие отметки перенести.');
   if (!consent) throw new Error('Подтвердите согласие на хранение выбранных отметок.');
-  const entries = groups.flatMap((group) => group.entries).filter((entry) => selected.has(entry.id));
   return {
     command_id: commandId, plan, zone, starts_on: today, groups: chosen, history,
-    already_counted: entries.filter((entry) => !entry.markedToday && counted.has(entry.id)).map((entry) => entry.id)
+    already_counted: entries.filter((entry) => !entry.markedToday && answers.get(entry.id) === 'counted').map((entry) => entry.id),
+    // The server refuses if it knows of a decrease that was not shown here.
+    debits: debits.map((debit) => debit.id)
   };
 }

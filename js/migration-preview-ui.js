@@ -1,6 +1,6 @@
 import { MIGRATION_SOURCES, readMigrationSource, previewProfile, createMigrationBackup, totalsByUnit } from './migration-preview.js';
 import { makeLegacyImportPlan } from './legacy-import.js';
-import { buildTransfer, countReminders, describeReminders, suggestGroups } from './schedule-transfer.js';
+import { buildTransfer, countReminders, describeReminders, suggestGroups, unexplainedDebits } from './schedule-transfer.js';
 import { dateKey, escapeHtml as E, monthEnd, uid } from './utils.js';
 
 const show = (value, missing = '—') =>
@@ -74,37 +74,63 @@ function transferOptions(report) {
     <div id="legacy-prepared"></div>`;
 }
 
-function transferForm({ entries, groups, zone, today }) {
+const clock = (value) => {
+  const at = new Date(value);
+  return Number.isNaN(at.getTime()) ? '' : at.toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
+};
+
+function transferForm({ entries, groups, debits, zone, today }) {
   const past = entries.filter((entry) => entry.status === 'ready').reduce((sum, entry) => sum + entry.past, 0);
   const failed = entries.filter((entry) => entry.status === 'error');
   return `<p>Первый день серверного расписания: ${E(today)} (${E(zone)}).</p>
     ${groups.map((group, index) => `<fieldset class="transfer-group"><legend>${E(group.name)} · ${E(group.dose)} ${E(group.unit)}</legend>
+      ${debitNote(group, groups.findIndex((row) => row.entries[0].medId === group.entries[0].medId) === index, debits)}
       ${group.entries.map((entry) => `<div class="transfer-row">
         <label><input type="checkbox" data-transfer-id="${E(entry.id)}" checked> ${E(entry.time)}</label>
+        ${entry.later ? `<span class="form-hint">Отметок с будущей датой: ${entry.later}. Они не переносятся и останутся локально.</span>` : ''}
         ${entry.markedToday ? '<span class="form-hint">Сегодня уже отмечено: второй раз не спишется.</span>' : `
           <label class="field"><span class="field__label">Сегодня в ${E(entry.time)}</span><select data-transfer-today="${E(entry.id)}">
-            <option value="open">Не отмечено: отмечу в TiMed</option><option value="counted">Уже вычтено из остатка</option></select></label>`}
+            <option value="">Выберите</option><option value="open">Ещё не принято</option>
+            <option value="counted">Принято, остаток уже уменьшен</option>
+            <option value="owed">Принято, остаток ещё не уменьшен</option></select></label>`}
       </div>`).join('')}
       ${group.entries.length > 1 ? `<label class="form-hint"><input type="checkbox" data-transfer-split="${index}"> Отдельный план для каждого времени</label>` : ''}
     </fieldset>`).join('')}
     ${failed.length ? section('Перенести нельзя', failed.map((entry) =>
       `${E(entry.name)} · ${E(entry.time)} — ${E(entry.reason)}`)) : ''}
-    ${groups.length ? `<p class="sheet__note">«Уже вычтено из остатка» выбирайте, только если вы приняли эту дозу сегодня и
-        уменьшили количество до импорта. Иначе отметьте приём в TiMed, и доза спишется.</p>
+    ${groups.length ? `<p class="sheet__note">«Остаток уже уменьшен» относится и к списанию до импорта, и к ручному списанию
+        на сервере после него. Такая доза больше не спишется. Если остаток ещё не уменьшен, после переноса отметьте приём в TiMed.</p>
+      <p class="sheet__note">Каждое напоминание переносится один раз. Отметки, которые вы не выберете сейчас, перенести позже нельзя.</p>
       <label class="field"><span class="field__label">Прошлые отметки (${past})</span><select id="transfer-history">
         <option value="">Выберите</option><option value="all">Перенести все доступные отметки</option>
         <option value="transition_day">Только обязательные за сегодня</option></select></label>
       <label class="sheet__note"><input id="transfer-consent" type="checkbox"> Согласен хранить выбранные отметки на сервере,
         пока существует аккаунт. Они хранятся отдельно от закрытого архива и не удаляются вместе с ним.</label>
       <p id="transfer-counts" role="status"></p>
-      <button class="btn btn--primary" type="button" data-action="schedule-move-apply">Перенести расписание</button>` : ''}`;
+      <button class="btn btn--primary" type="button" data-action="schedule-move-apply">Перенести расписание</button>
+      <p id="transfer-error" class="form-error" role="alert"></p>` : ''}`;
+}
+
+function debitNote(group, first, debits) {
+  const { medId } = group.entries[0];
+  const rows = debits.filter((debit) => debit.med_id === medId);
+  if (!first || !rows.length) return '';
+  return `<p class="sheet__note">Сегодня на сервере списано вручную: ${rows.map((row) =>
+    `${E(clock(row.occurred_at))} — ${E(row.quantity)} ${E(group.unit)}`).join('; ')}. Если это сегодняшний приём, выберите для него
+      «Принято, остаток уже уменьшен», иначе доза может списаться дважды.</p>
+    <label class="sheet__note" data-transfer-puzzle="${E(medId)}" hidden><input type="checkbox" data-transfer-separate="${E(medId)}">
+      Это списание не связано с приёмами из этого списка</label>`;
 }
 
 const countsText = ({ total, moving, declined, moved, errors }) =>
   `Всего напоминаний: ${total}. Переносим: ${moving}, не выбрано: ${declined}, перенесено раньше: ${moved}, с ошибкой: ${errors}.`;
 
+const SENT_KEY = 'timed.schedule.transfer.v1';
+const APPLIED_EARLIER = 'Прежний перенос уже выполнен сервером.';
 const transferErrors = {
-  schedule_unavailable: 'Серверное расписание выключено. Ничего не перенесено.',
+  schedule_unavailable: 'Расписание на сервере выключено. Результат переноса не подтверждён. Проверьте его позже: повтор безопасен.',
+  schedule_read_only: 'Расписание доступно только для чтения. Результат переноса не подтверждён. Проверьте его позже: повтор безопасен.',
+  command_not_applied: 'Этот перенос не был выполнен и больше не применится. Нажмите «Перенести расписание» ещё раз.',
   legacy_cutover_required: 'Переносить расписание может только браузер, подтвердивший переключение.',
   cutover_plan_changed: 'Профиль или точность сроков не совпадают с импортом. Проверьте выбор.',
   transition_day_changed: 'Начался новый день. Подготовьте перенос заново.',
@@ -112,15 +138,25 @@ const transferErrors = {
   time_in_use: 'У лекарства уже есть приём на это время в серверном расписании.',
   schedule_limit: 'Больше 50 действующих времён приёма создать нельзя.',
   item_unavailable: 'Лекарство больше не найдено в серверной аптечке.',
+  manual_debits_changed: 'После подготовки на сервере появилось новое ручное списание. Ничего не перенесено, проверьте ответы заново.',
   unknown_zone: 'Часовой пояс устройства не распознан сервером.',
   invalid_plan: 'Сервер отклонил состав переноса. Подготовьте его заново.'
 };
 
-function importOptions(report, cutover, schedule) {
+// Only a recorded refusal proves that nothing has moved.
+const refused = (error) => error.status === 422 || (error.status === 409 &&
+  !['schedule_unavailable', 'schedule_read_only', 'legacy_cutover_required'].includes(error.reason));
+
+const RESOLVE = `<div id="transfer-unresolved"><p class="sheet__note">Результат отправленного ранее переноса не подтверждён.</p>
+  <button class="btn btn--ghost" type="button" data-action="schedule-move-resolve">Проверить результат переноса</button></div>`;
+
+function importOptions(report, cutover, schedule, unresolved) {
   if (report.errors.length) return '<p class="sheet__note">Импорт недоступен, пока есть ошибки локальной сверки.</p>';
-  if (cutover?.state === 'active' && schedule) return transferOptions(report);
+  if (cutover?.state === 'active' && schedule === 'on') return (unresolved ? RESOLVE : '') + transferOptions(report);
   if (cutover?.state === 'active' || cutover?.state === 'read_only') {
-    return '<p class="sheet__note">Здесь можно просмотреть локальный источник. Его ключи не перезаписываются.</p>';
+    return `${cutover.state === 'active' && unresolved ? RESOLVE : ''}
+      ${schedule === 'read_only' ? '<p class="sheet__note">Расписание доступно только для чтения, перенос временно закрыт.</p>' : ''}
+      <p class="sheet__note">Здесь можно просмотреть локальный источник. Его ключи не перезаписываются.</p>`;
   }
   const reviewing = cutover?.state === 'required';
   return `
@@ -189,7 +225,7 @@ function finalReport(result, report) {
 }
 
 export function createMigrationPreview({
-  store, openSheet, sheetHead, target, readTarget, importTarget, cutoverTarget, prepareCutover, cutoverComplete,
+  store, tabStore, openSheet, sheetHead, target, readTarget, importTarget, cutoverTarget, prepareCutover, cutoverComplete,
   scheduleTarget, scheduleMoved, fence
 }) {
   const $ = (id) => document.getElementById(id);
@@ -200,6 +236,46 @@ export function createMigrationPreview({
   let prepared;
   let reviewed;
   let moving;
+  let sent;  // Outlives the sheet: an unanswered transfer must be settled before another one.
+
+  const scopeOf = (current) => JSON.stringify([current.accountId, current.householdId, current.cabinetId]);
+
+  /** The identifier alone is kept for this tab, so a reload does not lose track of the transfer. */
+  function remember(current, commandId) {
+    sent = commandId ? { scope: scopeOf(current), commandId } : null;
+    if (!sent) $('transfer-unresolved')?.remove();
+    try {
+      tabStore?.setItem(SENT_KEY, sent ? JSON.stringify(sent) : '');
+    } catch {
+      // The copy in memory still protects this page.
+    }
+  }
+
+  function unresolved(current) {
+    if (!current) return undefined;
+    if (sent === undefined) {
+      try {
+        sent = JSON.parse(tabStore?.getItem(SENT_KEY) || 'null');
+      } catch {
+        sent = null;
+      }
+    }
+    return sent?.scope === scopeOf(current) ? sent.commandId : undefined;
+  }
+
+  /** Returns true if the earlier transfer has applied; otherwise it never will. */
+  async function settleSent(current, signal) {
+    const commandId = unresolved(current);
+    if (!commandId) return false;
+    const result = await scheduleTarget(current, signal, 'resolve', { command_id: commandId });
+    if (result.command_id !== commandId || !['applied', 'not_applied'].includes(result.status)) {
+      throw new Error('Сервер не подтвердил результат прежнего переноса. Повторите проверку.');
+    }
+    if (!signal.aborted) remember(current, null);
+    return result.status === 'applied';
+  }
+
+  const options = () => importOptions(report, target()?.cutover, target()?.schedule, unresolved(destination));
 
   function clearSource() {
     controller?.abort();
@@ -292,7 +368,7 @@ export function createMigrationPreview({
       prepared = reviewed = moving = null;
       $('legacy-prepared').replaceChildren();
       $('migration-status').textContent = 'Проверьте план после изменения выбора.';
-    } else if (element.matches('[data-transfer-id], [data-transfer-today], [data-transfer-split], #transfer-history, #transfer-consent')) {
+    } else if (element.matches('[data-transfer-id], [data-transfer-today], [data-transfer-split], [data-transfer-separate], #transfer-history, #transfer-consent')) {
       if (moving) {
         moving.body = null;
         showCounts();
@@ -330,7 +406,7 @@ export function createMigrationPreview({
         $('legacy-import-result').replaceChildren();
         report = previewProfile(source, index);
         output.innerHTML = localReport(report);
-        if (destination) $('legacy-import-options').innerHTML = importOptions(report, target()?.cutover, target()?.schedule);
+        if (destination) $('legacy-import-options').innerHTML = options();
         status.textContent = 'Локальная сверка завершена.';
         $('migration-target').disabled = !destination;
       } else if (action === 'migration-backup') {
@@ -427,7 +503,7 @@ export function createMigrationPreview({
           showReceipt(result);
           if (operation === 'commit') {
             prepared = null;
-            $('legacy-import-options').innerHTML = destination && report ? importOptions(report, target()?.cutover, target()?.schedule) : '';
+            $('legacy-import-options').innerHTML = destination && report ? options() : '';
           }
           status.textContent = 'Импорт подтверждён сервером. TiMed не переключал выбранный режим.';
         }
@@ -507,12 +583,26 @@ export function createMigrationPreview({
 
   const checked = (name) => Array.from(document.querySelectorAll(`[data-transfer-${name}]:checked`));
 
+  const choices = () => ({
+    selected: new Set(checked('id').map((row) => row.dataset.transferId)),
+    split: new Set(checked('split').map((row) => Number(row.dataset.transferSplit))),
+    separate: new Set(checked('separate').map((row) => row.dataset.transferSeparate)),
+    answers: new Map(Array.from(document.querySelectorAll('[data-transfer-today]'), (row) => [row.dataset.transferToday, row.value]))
+  });
+
   function showCounts() {
+    const { selected, answers } = choices();
     const node = $('transfer-counts');
-    if (node) node.textContent = countsText(countReminders(moving.entries, new Set(checked('id').map((row) => row.dataset.transferId))));
+    if (node) node.textContent = countsText(countReminders(moving.entries, selected));
+    const puzzling = new Set(unexplainedDebits(moving.groups, selected, answers, moving.debits).map(({ medId }) => medId));
+    for (const row of document.querySelectorAll('[data-transfer-puzzle]')) {
+      // Asked only after an answer that leaves the decrease unexplained.
+      row.hidden = !puzzling.has(row.dataset.transferPuzzle) || !moving.groups.some((group) => group.entries.some((entry) =>
+        entry.medId === row.dataset.transferPuzzle && ['open', 'owed'].includes(answers.get(entry.id))));
+    }
   }
 
-  async function runMove(operation) {
+  async function runMove(operation, notice = '') {
     if (!destination || !source || !revalidate() || !report) return;
     const status = $('migration-status');
     if (operation === 'prepare' && !$('legacy-consent')?.checked) {
@@ -526,44 +616,67 @@ export function createMigrationPreview({
     const current = destination;
     const buttons = Array.from(document.querySelectorAll('[data-action^="schedule-move-"]'));
     buttons.forEach((button) => { button.disabled = true; });
-    status.textContent = operation === 'prepare' ? 'Проверяем напоминания…' : 'Переносим расписание…';
+    status.textContent = { prepare: 'Проверяем напоминания…', resolve: 'Проверяем результат переноса…' }[operation] || 'Переносим расписание…';
+    let again = '';
     try {
-      if (operation === 'prepare') {
+      if (operation === 'resolve') {
+        const applied = await settleSent(current, signal);
+        if (signal.aborted) return;
+        moving = null;
+        $('legacy-import-options').innerHTML = options();
+        status.textContent = applied ? APPLIED_EARLIER : 'Прежний перенос не был выполнен и больше не применится.';
+        if (applied) await scheduleMoved().catch(() => {});
+      } else if (operation === 'prepare') {
         moving = null;
         $('legacy-prepared').replaceChildren();
+        const applied = await settleSent(current, signal);
+        if (signal.aborted || !revalidate()) return;
         const precisions = new Map(Array.from(document.querySelectorAll('[data-legacy-precision]'),
           (node) => [Number(node.dataset.legacyPrecision), node.value]));
         const plan = await makeLegacyImportPlan(source, Number($('migration-profile').value), report, precisions);
         if (signal.aborted || !revalidate()) return;
-        const { transferred } = await scheduleTarget(current, signal, 'status', { plan });
+        const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+        const { transferred, debits } = await scheduleTarget(current, signal, 'status', { plan, zone });
         if (signal.aborted || !revalidate()) return;
         const today = dateKey();
         const entries = describeReminders(report, transferred, today);
-        moving = { plan, entries, groups: suggestGroups(entries), today, body: null,
-          zone: Intl.DateTimeFormat().resolvedOptions().timeZone };
+        moving = { plan, entries, groups: suggestGroups(entries), debits, today, zone, body: null };
         $('legacy-prepared').innerHTML = transferForm(moving);
         showCounts();
-        status.textContent = moving.groups.length ? 'Проверьте группы и сегодняшние приёмы. Ничего ещё не перенесено.'
-          : countsText(countReminders(entries, new Set()));
+        const earlier = applied ? APPLIED_EARLIER : notice;
+        status.textContent = moving.groups.length ? `${earlier} Проверьте группы и сегодняшние приёмы.`.trim()
+          : `${earlier} ${countsText(countReminders(entries, new Set()))}`.trim();
+        if (applied) await scheduleMoved().catch(() => {});
       } else {
+        const picked = choices();
+        $('transfer-error').textContent = '';
         // An unanswered transfer is repeated with the same body, so it cannot apply twice.
         moving.body ??= buildTransfer({
-          ...moving, commandId: uid(), selected: new Set(checked('id').map((row) => row.dataset.transferId)),
-          split: new Set(checked('split').map((row) => Number(row.dataset.transferSplit))),
-          counted: new Set(Array.from(document.querySelectorAll('[data-transfer-today]'))
-            .filter((row) => row.value === 'counted').map((row) => row.dataset.transferToday)),
+          ...moving, ...picked, commandId: uid(),
           history: $('transfer-history').value, consent: $('transfer-consent').checked
         });
-        const counts = countReminders(moving.entries, new Set(moving.body.groups.flatMap((group) => group.reminders.map((row) => row.id))));
+        // The choice was changed after an unanswered attempt: the old request must not arrive later.
+        if (unresolved(current) !== moving.body.command_id && await settleSent(current, signal)) {
+          await scheduleMoved().catch(() => {});
+          again = APPLIED_EARLIER;
+          return;
+        }
+        if (signal.aborted || !revalidate()) return;
+        remember(current, moving.body.command_id);
+        const counts = countReminders(moving.entries, picked.selected);
+        const owed = moving.entries.filter((entry) => picked.selected.has(entry.id) && !entry.markedToday && picked.answers.get(entry.id) === 'owed');
         const result = await scheduleTarget(current, signal, 'transfer', moving.body);
         if (signal.aborted) return;
         if (result.status !== 'applied' || result.command_id !== moving.body.command_id || result.times !== counts.moving) {
           throw new Error('Сервер не подтвердил перенос. Повторите его или подготовьте заново.');
         }
+        remember(current, null);
         moving = null;
         $('legacy-prepared').innerHTML = `<h3>Расписание перенесено</h3><p>${countsText({ ...counts }).replace('Переносим', 'Перенесено')}</p>
           <p>Планов: ${E(result.plans)}. Прошлых отметок из локальной истории: ${E(result.imported_marks)}, указано вами:
-            ${E(result.declared_marks)}, оставлено локально: ${E(result.marks_left)}. Остатки не изменились.</p>`;
+            ${E(result.declared_marks)}, оставлено локально: ${E(result.marks_left)}. Остатки не изменились.</p>
+          ${owed.length ? `<p class="sheet__note" role="alert">Эти сегодняшние приёмы ещё не вычтены из остатка. Отметьте их на экране «Сегодня»:
+            ${owed.map((entry) => `${E(entry.name)}, ${E(entry.time)}`).join('; ')}.</p>` : ''}`;
         status.textContent = 'Перенос подтверждён сервером. Локальные данные не изменены.';
         await scheduleMoved().catch(() => {
           status.textContent = 'Перенос подтверждён сервером, но экран не обновился. Обновите аптечку в профиле.';
@@ -571,13 +684,22 @@ export function createMigrationPreview({
       }
     } catch (error) {
       if (signal.aborted || !revalidate()) return;
-      const uncertain = operation === 'apply' && (error.uncertain || error.status === 0);
-      if (!uncertain && moving) moving.body = null;
-      status.textContent = transferErrors[error.reason] || (uncertain
-        ? 'Ответ не получен. Нажмите «Перенести расписание» ещё раз: повтор безопасен.'
-        : error.status ? 'Не удалось выполнить действие. Проверьте сессию.' : error.message);
+      const pending = Boolean(unresolved(current));
+      if (operation === 'apply' && refused(error)) {
+        remember(current, null);
+        if (moving) moving.body = null;
+        if (error.reason === 'manual_debits_changed') again = transferErrors.manual_debits_changed;
+      }
+      status.textContent = operation !== 'apply' && ['schedule_unavailable', 'schedule_read_only'].includes(error.reason) && !pending
+        ? 'Расписание на сервере сейчас не принимает изменения.'
+        : transferErrors[error.reason] || (operation === 'apply' && (error.uncertain || error.status === 0)
+          ? 'Ответ не получен. Нажмите «Перенести расписание» ещё раз: повтор безопасен.'
+          : 'status' in error ? `Не удалось выполнить действие. ${pending ? 'Результат переноса не подтверждён. ' : ''}Проверьте связь и сессию.` : error.message);
+      // The form is long: the reason has to be visible next to the button as well.
+      if (operation === 'apply' && $('transfer-error')) $('transfer-error').textContent = status.textContent;
     } finally {
       buttons.forEach((button) => { if (button.isConnected) button.disabled = false; });
+      if (again && !signal.aborted) void runMove('prepare', again);
     }
   }
 
@@ -595,7 +717,7 @@ export function createMigrationPreview({
       else if (['migration-preview', 'migration-backup', 'migration-target'].includes(action)) void run(action);
       else if (['legacy-preview', 'legacy-commit', 'legacy-status', 'legacy-history', 'legacy-delete-history'].includes(action)) {
         void runImport(action.slice('legacy-'.length));
-      } else if (action === 'schedule-move-prepare' || action === 'schedule-move-apply') {
+      } else if (['schedule-move-prepare', 'schedule-move-apply', 'schedule-move-resolve'].includes(action)) {
         void runMove(action.slice('schedule-move-'.length));
       } else if (action === 'cutover-review' || action === 'cutover-activate') void runCutover(action.slice('cutover-'.length));
       else return false;
