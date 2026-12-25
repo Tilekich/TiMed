@@ -1,0 +1,98 @@
+name: Tests
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  web:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 22
+      - run: npm ci
+      - run: npm test
+      - name: Build the local version
+        run: npm run build
+      - name: Build the server version with the cutover
+        run: npm run build
+        env:
+          VITE_TIMED_WEB_API: '1'
+          VITE_TIMED_LEGACY_CUTOVER: '1'
+
+  backend:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      PG_BIN: /usr/lib/postgresql/17/bin
+      PGHOST: 127.0.0.1
+      PGPORT: '55432'
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.13'
+      - name: Install PostgreSQL 17
+        run: |
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+          sudo apt-get install -y --no-install-recommends postgresql-17
+      - run: python -m pip install -r backend/requirements-test.txt
+      - name: Start a disposable cluster with separate logins
+        run: |
+          set -eu
+          # The password lives only in this job and guards synthetic data.
+          password=$(openssl rand -hex 16)
+          echo "::add-mask::$password"
+          (umask 077; printf '%s' "$password" > "$RUNNER_TEMP/password")
+          "$PG_BIN/initdb" -D "$RUNNER_TEMP/pg" -U postgres -A scram-sha-256 \
+            --pwfile="$RUNNER_TEMP/password" -E UTF8 --locale=C > /dev/null
+          rm "$RUNNER_TEMP/password"
+          "$PG_BIN/pg_ctl" -D "$RUNNER_TEMP/pg" -w -l "$RUNNER_TEMP/pg.log" \
+            -o "-p $PGPORT -c listen_addresses=127.0.0.1 -c unix_socket_directories=$RUNNER_TEMP" start
+          export PGPASSWORD="$password" PGUSER=postgres
+          "$PG_BIN/psql" -X -q -v ON_ERROR_STOP=1 -d postgres -f database/roles.sql -f database/catalog_role.sql
+          {
+            for login in owner api stager reader; do
+              echo "CREATE ROLE timed_$login LOGIN NOSUPERUSER NOBYPASSRLS PASSWORD '$password';"
+            done
+            echo "GRANT timed_runtime TO timed_api; GRANT timed_import TO timed_stager; GRANT timed_catalog_read TO timed_reader;"
+            for name in timed_test_foundation timed_test_restore; do
+              echo "CREATE DATABASE $name OWNER timed_owner;"
+              echo "REVOKE ALL ON DATABASE $name FROM PUBLIC;"
+              echo "GRANT CONNECT ON DATABASE $name TO timed_api, timed_reader;"
+              echo "GRANT CONNECT, TEMPORARY ON DATABASE $name TO timed_stager;"
+            done
+            echo "CREATE DATABASE timed_design;"
+          } | "$PG_BIN/psql" -X -q -v ON_ERROR_STOP=1 -d postgres
+          url() { echo "postgresql+psycopg://timed_$1:$password@$PGHOST:$PGPORT/$2?sslmode=disable"; }
+          {
+            echo "PGPASSWORD=$password"
+            echo "TIMED_TEST_MIGRATION_DATABASE_URL=$(url owner timed_test_foundation)"
+            echo "TIMED_TEST_DATABASE_URL=$(url api timed_test_foundation)"
+            echo "TIMED_TEST_STAGING_DATABASE_URL=$(url stager timed_test_foundation)"
+            echo "TIMED_TEST_CATALOG_DATABASE_URL=$(url reader timed_test_foundation)"
+            echo "TIMED_TEST_RESTORE_DATABASE_URL=$(url owner timed_test_restore)"
+            echo "TIMED_TEST_PG_BIN=$PG_BIN"
+          } >> "$GITHUB_ENV"
+      - name: Check the design schema
+        run: |
+          "$PG_BIN/psql" -X -q -v ON_ERROR_STOP=1 -U postgres -d timed_design \
+            -f database/schema.sql -f database/verify.sql -f database/verify_data.sql
+      # Keycloak needs its own server, so its test stays a separate manual check.
+      - run: python -m pytest -q -rs -p no:cacheprovider
+        working-directory: backend
