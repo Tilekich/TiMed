@@ -1,5 +1,36 @@
 # TiMed - progress
 
+## 2026-12-25 - stage 6.1.1, schedule stabilization, ready for review
+
+- Branch `feature/schedule-stabilization` from `336b8ac`. Not merged. No migration was
+  needed: `0009`, the database constraints and row security are unchanged. The schedule
+  stays off by default, `main` and production are untouched.
+- Schema contract: readiness and every inventory write compare a digest of the `app`,
+  `auth` and `sync` schemas with the ones this server was tested with. An older, weakened
+  or later schema gives `503 schema_incompatible` and nothing is recorded. A later schema
+  is accepted only after its digest is added to `TIMED_TESTED_SCHEMA_CONTRACTS`.
+- Manual decrease and dose: the server itself finds the decreases that may already be the
+  dose and refuses the mark until each one is answered. In a personal cabinet a decrease can
+  be counted as the dose, once; an amount that differs from the dose needs a confirmation.
+  In a shared cabinet nothing is counted, because undoing it could reveal a private intake.
+- Undoing a counted dose does not return the medicine to the stock unless the user says so.
+- A dose change keeps the first and last day of every time and does not revive finished
+  ones. Advice about a moved time appears only for a time added today, as a question.
+- Midnight and lost connection: open forms keep their input, the day changes only after an
+  answer from the server, old data is marked as such and cannot be used for marking.
+- Tests first failed on `336b8ac`: 30 server cases and 18 Web cases. The three gaps found
+  by mutation testing are covered; all 14 server and 17 Web mutations are detected.
+- Checks on disposable PostgreSQL 17: backend 163 passed, catalog speed test and Keycloak
+  26.8.4 1/1 separately; Web 131/131 and both builds; migrations up and down, `verify.sql`,
+  `verify_data.sql`, backup and restore; old and new code on schemas `0008` and `0009`.
+- Edge: 30 checks across a real midnight with two profiles, one of them offline, plus the
+  earlier scenarios (46 + 35 + 30). Screenshots exposed a broken frame around wrapped
+  confirmations and a stale balance beside the question; both are fixed.
+- Speed on 300,000 ledger rows: finding the decreases takes about 0.3 s.
+- Limits: a decrease made after the dose only gets a reminder; leaving the tab still
+  clears open forms for privacy; server code `336b8ac` does not have the new protection,
+  so keep the schedule `off` or `read_only` after such a rollback.
+
 ## 2026-12-25 - stage 6.1 completed in `development`
 
 - [PR #13](https://github.com/Tilekich/TiMed/pull/13) merged with a merge commit,
