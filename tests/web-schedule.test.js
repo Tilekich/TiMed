@@ -4,7 +4,8 @@ import { ApiError, createServerAdapter } from '../js/inventory-data.js';
 import { buildTransfer, countReminders, describeReminders, suggestGroups } from '../js/schedule-transfer.js';
 import { createMigrationPreview } from '../js/migration-preview-ui.js';
 import { createWebInventory } from '../js/web-inventory-ui.js';
-import { enough, loadSchedule, orderBatches } from '../js/web-schedule-ui.js';
+import { enough, loadSchedule, mergeSchedule, orderBatches } from '../js/web-schedule-ui.js';
+import { countedAmount, debitProblem, spareAfter } from '../js/manual-debits.js';
 
 const id = (suffix) => `00000000-0000-4000-8000-${String(suffix).padStart(12, '0')}`;
 const alice = { id: id(1), personal_household_id: id(2), display_name: 'Synthetic Alice' };
@@ -32,17 +33,19 @@ function pendingStore() {
   };
 }
 
-function workspace(t, { respond, doses = [], plans = [plan], scheduleStatus = 200, mode = 'on', events }) {
+function workspace(t, { respond, doses = [], plans = [plan], scheduleStatus = 200, mode = 'on', events, debits = [], batches = [] }) {
   const original = { document: globalThis.document, channel: globalThis.BroadcastChannel };
   const nodes = new Map();
   globalThis.document = { querySelector: (selector) => nodes.get(selector) ?? {} };
   globalThis.BroadcastChannel = undefined;
   t.after(() => { globalThis.document = original.document; globalThis.BroadcastChannel = original.channel; });
-  const state = { profile: alice, posts: [], sheet: '', shown: '', doses, plans, scheduleStatus, mode, loads: 0 };
+  const state = { profile: alice, posts: [], sheet: '', shown: '', doses, plans, scheduleStatus, mode, loads: 0,
+    debits, asked: [], toasts: [], closed: 0, offline: false };
   const store = pendingStore();
   let serial = 900;
   const api = createServerAdapter({ store, uuid: () => id(serial++), async fetcher(url, { method, body }) {
     const path = new URL(url, 'https://timed.test');
+    if (state.offline) throw new Error('offline');
     if (url === '/v1/me') return state.profile ? json(state.profile) : json({ detail: 'Authentication required' }, 401);
     if (method === 'POST') {
       const command = JSON.parse(body);
@@ -59,6 +62,11 @@ function workspace(t, { respond, doses = [], plans = [plan], scheduleStatus = 20
       return json({ mode: state.mode, items: !own ? [] : path.pathname.endsWith('/plans') ? state.plans : state.doses });
     }
     if (path.pathname.endsWith('/events')) return json(events);
+    if (path.pathname.endsWith('/manual-debits')) {
+      state.asked.push([path.searchParams.get('slot_id'), path.searchParams.get('local_day')]);
+      return state.debits ? json({ items: state.debits }) : json({ detail: 'down' }, 500);
+    }
+    if (path.pathname.endsWith('/batches')) return json({ items: batches });
     if (path.pathname.endsWith('/items')) return json({ items: [{ id: id(60), display_name: 'Synthetic', unit: 'pack', balance: '5', version: 1 }] });
     if (path.pathname.endsWith('/inventory-units')) return json([]);
     if (path.pathname.endsWith('/cabinets')) return json({ items: [{ id: id(6), name: 'Synthetic cabinet' }] });
@@ -70,7 +78,8 @@ function workspace(t, { respond, doses = [], plans = [plan], scheduleStatus = 20
       show: () => { state.shown = web.scheduleVisible ? web.renderSchedule() : 'off'; },
       render: () => { state.shown = web.scheduleVisible ? web.renderSchedule() : 'off'; },
       clear: () => { state.shown = state.sheet = ''; }, openSheet: (html) => { state.sheet = html; },
-      closeSheet: () => { state.sheet = ''; }, sheetHead: (title) => title, icon: () => '', toast() {}, hidePrivate() {}, inert() {}
+      closeSheet: () => { state.sheet = ''; state.closed++; }, sheetHead: (title) => title, icon: () => '',
+      toast: (text) => { state.toasts.push(text); }, hidePrivate() {}, inert() {}
     }
   });
   return { web, state, store, nodes };
@@ -262,7 +271,7 @@ function planForm({ replaces = '', start, times, extra = false, zone, values = {
     elements: { medicine: { value: id(60) }, dose: { value: '2' }, start: { value: start }, end: { value: '' },
       extra: { checked: extra }, ...(zone ? { zone: { value: zone } } : {}), ...values },
     querySelector: (selector) => selector === '.form-error' ? error : null,
-    querySelectorAll: () => times.map(([value, lead = '']) => ({ value, closest: () => ({ dataset: { lead } }) }))
+    querySelectorAll: () => times.map(([value, lead = '', first = '', last = '']) => ({ value, closest: () => ({ dataset: { lead, first, last } }) }))
   };
 }
 
@@ -356,28 +365,330 @@ test('a time added after today\'s dose starts tomorrow unless an extra dose is c
 
 test('removing a taken time warns about its replacement that is still open today', async (t) => {
   const { web, state } = workspace(t, { respond: applied, doses: [dose(1, 'taken'), dose(2, 'unmarked')], plans: [{ ...plan,
-    slots: [slot(101, '01:00', { earliest_end: TODAY }), slot(102, '02:00', { starts_on: TODAY })] }] });
+    slots: [slot(101, '01:00', { earliest_end: TODAY }), slot(102, '02:00', { starts_on: TODAY, added_on: TODAY })] }] });
   await web.refreshCutover();
   web.action('schedule-slot-end', { id: id(101), plan: id(50) });
   assert.equal(state.posts.length, 0);
-  assert.match(state.sheet, /не принимайте лекарство второй раз/);
+  assert.match(state.sheet, /Вы перенесли время\?/);
+  assert.match(state.sheet, /Если это отдельный приём, ничего менять не нужно/);
 });
 
-test('today\'s manual decrease has to be explained before the dose is debited again', async (t) => {
-  const { web, state } = workspace(t, { respond: applied, doses: [dose(1, 'unmarked', { quantity: '1' })],
-    plans: [{ ...plan, debited_today: '1' }] });
+test('removing a taken time never advises against an ordinary dose of the first day', async (t) => {
+  // Both times exist since the plan began today; only a time added later today can be a moved one.
+  const { web, state } = workspace(t, { respond: applied, doses: [dose(1, 'taken'), dose(2, 'unmarked')], plans: [{ ...plan,
+    starts_on: TODAY, slots: [slot(101, '01:00', { starts_on: TODAY, earliest_end: TODAY }), slot(102, '02:00', { starts_on: TODAY })] }] });
   await web.refreshCutover();
-  const error = { textContent: '' };
-  const form = { id: 'server-dose-form', dataset: { id: id(1) }, querySelector: () => error, elements: {
-    batch: { value: id(80), selectedOptions: [{ dataset: {} }] }, expired: { checked: false }, separate: { checked: false } } };
+  web.action('schedule-slot-end', { id: id(101), plan: id(50) });
+  assert.match(state.sheet, /schedule-slot-end-confirm/);
+  assert.ok(!/второй раз|уберите/.test(state.sheet), state.sheet);
+});
+
+const batch = (suffix, balance, extra = {}) => ({ id: id(suffix), item_id: id(60), place_id: id(7), balance, version: 1, expiry: null, ...extra });
+const byHand = (suffix, quantity, extra = {}) => ({ id: id(suffix), batch_id: id(80), display_name: 'Synthetic <i>stock</i>', unit: 'pack', quantity,
+  occurred_at: `${TODAY}T05:00:00Z`, countable: true, ...extra });
+
+/** The parts of the dose sheet that the module fills itself, with the answers a person would give. */
+function doseSheet(nodes) {
+  const answers = new Map();
+  const part = (name) => {
+    const node = { hidden: true, textContent: '', innerHTML: '' };
+    nodes.set(name, node);
+    return node;
+  };
+  const debits = part('#server-dose-debits');
+  const batches = part('#server-dose-batches');
+  const expired = part('#server-dose-expired');
+  const past = part('#server-dose-past');
+  const partial = part('#server-dose-partial');
+  const text = part('#server-dose-partial-text');
+  const error = { textContent: '', isConnected: true };
+  const checks = { expired: { checked: false }, past: { checked: false }, partial: { checked: false } };
+  const form = {
+    id: 'server-dose-form', dataset: { id: id(1) }, isConnected: true, querySelector: () => error,
+    querySelectorAll: () => [...debits.innerHTML.matchAll(/data-debit="([^"]+)"/g)].map(([, key]) => ({ dataset: { debit: key }, value: answers.get(key) ?? '' })),
+    elements: { ...checks, get batch() {
+      const chosen = /<option value="([^"]+)"( data-expired="1")? selected/.exec(batches.innerHTML);
+      return chosen ? { value: chosen[1], selectedOptions: [{ dataset: { expired: chosen[2] ? '1' : undefined } }] } : undefined;
+    } }
+  };
+  nodes.set('#server-dose-form', form);
+  return { form, error, checks, debits, batches, expired, past, partial, text,
+    answer(web, key, value) { answers.set(key, value); web.change({ dataset: { debit: key }, value }); } };
+}
+
+async function openedDose(t, options = {}) {
+  const context = workspace(t, { respond: applied, doses: [dose(1, 'unmarked', { quantity: '1' })], batches: [batch(80, '5'), batch(81, '9')], ...options });
+  const sheet = doseSheet(context.nodes);
+  await context.web.refreshCutover();
+  context.web.action('schedule-dose', { id: id(1) });
+  await settled();
+  return { ...context, sheet, send: async () => { context.web.submit(sheet.form); await settled(); } };
+}
+
+test('every manual decrease from the server has to be explained before the dose is debited', async (t) => {
+  const { state, web, sheet, send } = await openedDose(t, { debits: [byHand(70, '1'), byHand(71, '1', { countable: false, batch_id: id(99) })] });
+  assert.deepEqual(state.asked, [[id(101), TODAY]]);
+  assert.ok(!sheet.debits.innerHTML.includes('<i>stock'));
+  assert.equal(sheet.debits.innerHTML.match(/value="same"/g).length, 1, 'only a countable decrease can be the dose');
+  await send();
+  sheet.answer(web, id(70), 'same');
+  await send();
+  assert.equal(state.posts.length, 0);
+  assert.match(sheet.error.textContent, /дважды/);
+  sheet.answer(web, id(71), 'separate');
+  await send();
+  const { command } = state.posts[0];
+  assert.deepEqual([command.kind, command.batch_id, command.manual_debits, command.confirm_partial], ['intake.take', id(80),
+    [{ id: id(70), answer: 'same' }, { id: id(71), answer: 'separate' }], undefined]);
+});
+
+test('the balance beside the question includes a decrease made on another device', async (t) => {
+  const stock = [batch(80, '5')];
+  const context = workspace(t, { respond: applied, doses: [dose(1, 'unmarked', { quantity: '1' })], batches: stock, debits: [byHand(70, '2')] });
+  const sheet = doseSheet(context.nodes);
+  await context.web.refreshCutover();
+  stock[0] = batch(80, '3');
+  context.web.action('schedule-dose', { id: id(1) });
+  await settled();
+  assert.match(sheet.batches.innerHTML, /остаток 3 /);
+});
+
+test('a decrease already used in the transfer is not offered silently for another dose', async (t) => {
+  const declared = dose(4, 'counted_before', { origin: 'declared' });
+  const { sheet } = await openedDose(t, { debits: [byHand(70, '1')], doses: [dose(1, 'unmarked', { quantity: '1' }), declared] });
+  assert.match(sheet.debits.innerHTML, /уже учли его\s+при переносе/);
+});
+
+test('a decrease that is not exactly the dose is counted only after a separate confirmation', async (t) => {
+  const { state, web, sheet, send } = await openedDose(t, { debits: [byHand(70, '3')] });
+  assert.equal(sheet.partial.hidden, true);
+  sheet.answer(web, id(70), 'same');
+  assert.equal(sheet.partial.hidden, false);
+  assert.match(sheet.text.textContent, /остальные 2 уп\. оставить ручным списанием/);
+  await send();
+  assert.equal(state.posts.length, 0);
+  sheet.checks.partial.checked = true;
+  await send();
+  assert.equal(state.posts[0].command.confirm_partial, true);
+});
+
+test('without the list of decreases a dose is not marked, and the check can be repeated', async (t) => {
+  const { state, web, sheet, send } = await openedDose(t, { debits: null });
+  assert.match(sheet.debits.innerHTML, /schedule-debits/);
+  await send();
+  assert.equal(state.posts.length, 0);
+  state.debits = [];
+  web.action('schedule-debits', {});
+  await settled();
+  await send();
+  assert.deepEqual(state.posts[0].command.manual_debits, []);
+});
+
+test('a decrease made after the sheet was opened brings a new question and keeps the answers', async (t) => {
+  let refuse = true;
+  const { state, web, sheet, send } = await openedDose(t, { debits: [byHand(70, '1')], respond(body, _resolve, current) {
+    if (!refuse) return applied(body);
+    refuse = false;
+    current.debits = [byHand(70, '1'), byHand(72, '1')];
+    return json({ command_id: body.command_id, entity_id: body.entity_id, status: 'conflict', reason: 'manual_debits_changed' }, 409);
+  } });
+  sheet.answer(web, id(70), 'separate');
+  await send();
+  assert.equal(state.closed, 0, 'the form stays open');
+  assert.match(sheet.error.textContent, /отметка не сохранена/);
+  assert.match(sheet.debits.innerHTML, new RegExp(id(72)));
+  assert.match(sheet.debits.innerHTML, /value="separate" selected/);
+  await send();
+  assert.equal(state.posts.length, 1, 'the new decrease is still unexplained');
+  sheet.answer(web, id(72), 'separate');
+  await send();
+  assert.equal(state.posts.length, 2);
+  assert.notEqual(state.posts[1].command.command_id, state.posts[0].command.command_id);
+});
+
+test('undoing a counted dose asks where the medicine is and assumes nothing', async (t) => {
+  const { web, state } = workspace(t, { respond: applied, doses: [dose(1, 'taken', { replaced_debit: '1' })] });
+  await web.refreshCutover();
+  web.action('schedule-undo', { id: id(1) });
+  await settled();
+  assert.equal(state.posts.length, 0);
+  assert.match(state.sheet, /не возвращает лекарство/);
+  web.action('schedule-undo-keep', { id: id(1) });
+  await settled();
+  web.action('schedule-undo-returned', { id: id(1) });
+  await settled();
+  assert.deepEqual(state.posts.map(({ command }) => [command.kind, command.medicine_returned]),
+    [['intake.undo', undefined], ['intake.undo', true]]);
+});
+
+test('counted decreases return to their batch before the balance is judged', () => {
+  const rows = [{ id: 'a', itemId: 'i', qty: '0', exp: '' }, { id: 'b', itemId: 'i', qty: '5', exp: '' }];
+  const wanted = { item_id: 'i', quantity: '1', local_day: TODAY };
+  assert.deepEqual(orderBatches(rows, wanted, [{ batch_id: 'a', quantity: '1' }]).map((row) => row.id), ['a']);
+  assert.deepEqual(orderBatches(rows, wanted, [{ batch_id: 'a', quantity: '0.5' }]), []);
+  assert.equal(spareAfter('0.1', [{ quantity: '0.2' }]), '0.3');
+  assert.equal(countedAmount([{ quantity: '1.0' }], '1', ''), '');
+  assert.match(countedAmount([{ quantity: '0.25' }], '1', 'уп.'), /списать ещё 0\.75 уп\./);
+  const pair = [{ id: 'x', batch_id: 'a' }, { id: 'y', batch_id: 'b' }];
+  assert.match(debitProblem(pair, new Map([['x', 'same'], ['y', 'same']]), 'a'), /одной партии/);
+  assert.match(debitProblem(pair, new Map([['x', 'same'], ['y', 'separate']]), 'b'), /Выберите партию/);
+  assert.equal(debitProblem(pair, new Map([['x', 'same'], ['y', 'separate']]), 'a'), '');
+});
+
+const MIDNIGHT = new Date('2026-03-11T00:05:00+06:00').getTime();
+function beforeMidnight(t) {
+  t.mock.timers.enable({ apis: ['Date'], now: new Date('2026-03-10T12:00:00Z') });
+  return () => t.mock.timers.setTime(MIDNIGHT);
+}
+const minute = async (web) => { web.freshen(); await settled(); };
+
+test('midnight keeps an open form and asks to confirm the previous day', async (t) => {
+  const midnight = beforeMidnight(t);
+  const { state, web, sheet, send } = await openedDose(t);
+  midnight();
+  state.plans = [{ ...plan, today: '2026-03-11' }];
+  state.doses = [dose(2, 'unmarked', { local_day: '2026-03-11' })];
+  const shown = state.sheet;
+  await minute(web);
+  assert.equal(state.sheet, shown);
+  assert.equal(state.closed, 0);
+  assert.equal(state.toasts.filter((text) => /Расписание обновлено/.test(text)).length, 1);
+  await send();
+  assert.equal(state.posts.length, 0);
+  assert.equal(sheet.past.hidden, false);
+  assert.match(sheet.error.textContent, /Начался новый день/);
+  sheet.checks.past.checked = true;
+  await send();
+  assert.equal(state.posts[0].command.local_day, TODAY);
+});
+
+test('without a connection midnight changes nothing, claims nothing and recovers later', async (t) => {
+  const midnight = beforeMidnight(t);
+  const { state, web, sheet, send } = await openedDose(t);
+  midnight();
+  state.offline = true;
+  const shown = state.sheet;
+  await minute(web);
+  assert.equal(state.sheet, shown);
+  assert.deepEqual(state.toasts, []);
+  assert.match(state.shown, /Нет связи с сервером\. Показаны данные за/);
+  assert.match(state.shown, /Synthetic/, 'yesterday stays readable');
+  await send();
+  assert.match(sheet.error.textContent, /Нет связи/);
+  web.action('schedule-miss', { id: id(1) });
+  await settled();
+  assert.equal(state.posts.length, 0);
+  assert.equal(state.closed, 0);
+  state.offline = false;
+  state.plans = [{ ...plan, today: '2026-03-11' }];
+  state.doses = [];
+  web.freshen({ now: true });
+  await settled();
+  assert.equal(state.sheet, shown, 'the restored connection keeps the form too');
+  assert.ok(!/Нет связи/.test(state.shown));
+  assert.equal(state.toasts.filter((text) => /Расписание обновлено/.test(text)).length, 1);
+  sheet.checks.past.checked = true;
+  await send();
+  assert.equal(state.posts.length, 1);
+});
+
+test('a failed update is repeated less and less often', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: new Date('2026-03-10T12:00:00Z') });
+  const { state, web } = workspace(t, { respond: applied });
+  await web.refreshCutover();
+  let now = MIDNIGHT;
+  let tries = 0;
+  state.scheduleStatus = 500;
+  const plans = state.profile;
+  state.profile = null;
+  Object.defineProperty(state, 'profile', { get: () => { tries++; return plans; } });
+  const moments = [];
+  for (let step = 0; step < 30; step++) {
+    t.mock.timers.setTime(now);
+    const before = tries;
+    await minute(web);
+    if (tries > before) moments.push(step);
+    now += 60000;
+  }
+  assert.deepEqual(moments, [0, 1, 3, 8, 18, 28]);
+});
+
+test('a plan form opened yesterday keeps its input and asks to check the first day', async (t) => {
+  const midnight = beforeMidnight(t);
+  const { web, state } = workspace(t, { respond: applied });
+  await web.refreshCutover();
+  web.action('schedule-plan', { id: id(50) });
+  const form = slotForm('21:00', TODAY);
+  form.dataset.today = TODAY;
+  midnight();
+  state.plans = [{ ...plan, today: '2026-03-11' }];
   web.submit(form);
   await settled();
   assert.equal(state.posts.length, 0);
-  assert.match(error.textContent, /дважды/);
-  form.elements.separate.checked = true;
+  assert.equal(state.closed, 0);
+  assert.match(form.error.textContent, /Проверьте первый день/);
   web.submit(form);
   await settled();
-  assert.equal(state.posts[0].command.kind, 'intake.take');
+  assert.deepEqual([state.posts[0].command.starts_on, state.posts[0].command.local_time], [TODAY, '21:00']);
+});
+
+test('a last day calculated before midnight is shown again before it is sent', async (t) => {
+  const midnight = beforeMidnight(t);
+  const { web, state } = workspace(t, { respond: applied });
+  await web.refreshCutover();
+  web.action('schedule-end', { id: id(50) });
+  const [, day] = /data-day="([^"]+)"/.exec(state.sheet);
+  midnight();
+  state.plans = [{ ...plan, today: '2026-03-11' }];
+  await minute(web);
+  web.action('schedule-end-confirm', { id: id(50), day });
+  await settled();
+  assert.equal(state.posts.length, 0);
+  web.action('schedule-end-confirm', { id: id(50), day: /data-day="([^"]+)"/.exec(state.sheet)[1] });
+  await settled();
+  assert.equal(state.posts[0].command.last_day, TODAY);
+});
+
+test('a dose marked on another device is not changed by an answer about its old state', async (t) => {
+  const { state, web } = await openedDose(t);
+  state.doses = [dose(1, 'taken', { quantity: '1', version: 7 })];
+  await web.refreshSchedule();
+  web.action('schedule-miss', { id: id(1) });
+  await settled();
+  assert.equal(state.posts[0].command.base_version, 0);
+});
+
+test('changing the dose keeps the first and last day of every time and leaves finished ones out', async (t) => {
+  const { web, state } = workspace(t, { respond: applied, plans: [{ ...plan, slots: [
+    slot(101, '08:00', { ends_on: '2026-03-20' }), slot(102, '12:00', { ends_on: '2026-03-05' }),
+    slot(103, '20:00', { starts_on: '2026-03-11', added_on: '2026-03-11' })] }] });
+  await web.refreshCutover();
+  web.action('schedule-dose-change', { id: id(50) });
+  assert.ok(!state.sheet.includes('value="12:00"'));
+  const rows = [...state.sheet.matchAll(/data-first="([^"]*)" data-last="([^"]*)"/g)].map(([, first, last]) => [first, last]);
+  assert.deepEqual(rows, [['', '2026-03-20'], ['2026-03-11', '']]);
+  web.submit(planForm({ replaces: id(50), start: TODAY, times: [['08:00', '', '', '2026-03-20'], ['20:00', '', '2026-03-11', '']] }));
+  await settled();
+  assert.deepEqual(state.posts[0].command.slots.map((row) => [row.local_time, row.starts_on, row.ends_on]),
+    [['08:00', undefined, '2026-03-20'], ['20:00', '2026-03-11', undefined]]);
+});
+
+test('a finished time that comes back today after the dose needs a confirmation', async (t) => {
+  const { web, state } = workspace(t, { respond: applied, doses: [dose(1, 'taken')], plans: [{ ...plan, slots: [
+    slot(101, '08:00'), slot(102, '12:00', { ends_on: '2026-03-09' })] }] });
+  await web.refreshCutover();
+  const form = planForm({ replaces: id(50), start: TODAY, times: [['08:00'], ['12:00']] });
+  web.submit(form);
+  await settled();
+  assert.equal(state.posts.length, 0);
+  assert.match(form.error.textContent, /уже отмечена/);
+});
+
+test('a failed update keeps the last answer of the server, marked as old', () => {
+  const known = { state: 'on', plans: [plan], stale: false };
+  assert.deepEqual(mergeSchedule(known, { state: 'error' }), { ...known, stale: true });
+  assert.deepEqual(mergeSchedule(known, { state: 'off' }), { state: 'off' });
+  assert.deepEqual(mergeSchedule({ state: 'off' }, { state: 'error' }), { state: 'error' });
 });
 
 test('changing the dose keeps the visibility, zone and reminder leads of the plan', async (t) => {
@@ -551,6 +862,13 @@ test('a decrease made while the form was open brings the questions back', async 
   assert.deepEqual(move.calls.map(([operation]) => operation), ['status', 'transfer', 'status']);
   assert.match(move.form(), /списано вручную/);
   assert.match(move.status(), /новое ручное списание/);
+});
+
+test('a dose already marked in a server plan is named in the transfer form', async (t) => {
+  const move = mover(t, { server: () => ({ ...nothingMoved, taken_today: [{ med_id: 'm1', time: '08:10', quantity: '1' }] }) });
+  await move.open();
+  await move.prepare();
+  assert.match(move.form(), /уже принято: 08:10/);
 });
 
 test('a refused transfer never claims that nothing has moved', async (t) => {

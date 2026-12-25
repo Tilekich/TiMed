@@ -690,7 +690,7 @@ function renderServerToday() {
   // After the switch the local schedule is closed too, so nothing here may point to it.
   const [title, text] = web.movedToServer
     ? ['Расписание временно выключено', 'Планы и история приёмов сохранены на сервере. Запасы работают как обычно.']
-    : ['Расписание работает локально', 'Расписание и чеки доступны отдельно в гостевом режиме. Они не изменяют серверные остатки.'];
+    : ['Серверное расписание выключено', 'Запасы работают как обычно. Если вы создавали планы на сервере, они сохранены и вернутся после включения. Расписание гостевого режима ведётся отдельно и не изменяет серверные остатки.'];
   return `<header class="page-head"><p class="page-head__eyebrow">TiMed</p><h1>Сегодня</h1>
     <p class="page-head__sub">Серверная аптечка</p></header>
     <div class="empty in"><span class="empty__leaf">${ICON('calendar')}</span><h3>${title}</h3>
@@ -720,7 +720,7 @@ function renderServerProfile(user) {
         <span class="menu-item__icon">${ICON('logout')}</span>
         <span class="menu-item__body"><b>Выйти / сменить аккаунт</b><small>Завершить защищённую сессию</small></span>
         ${ICON('chevron-right')}</button></div>
-    <p class="profile-footer">${web?.scheduleVisible || web?.movedToServer ? 'Чеки остаются' : 'Чеки и расписание остаются'} в гостевом режиме.</p>`;
+    <p class="profile-footer">${web?.scheduleVisible || web?.movedToServer ? 'Чеки остаются' : 'Чеки и местное расписание остаются'} в гостевом режиме.</p>`;
 }
 
 /* ============================================================
