@@ -1,5 +1,19 @@
 # TiMed - progress
 
+## 2026-12-25 - stage 6.1, server schedule (in progress)
+
+- Branch `feature/schedule` from `development@6a75ceac01eb8f8edbbf1fb0b99e44e18e287c2b`.
+  Stage 6.1 was approved after an independent review of the plan. No merge,
+  no changes to `main` or production; stage 6.2 has not started.
+- Migration `0009_schedule`: days for each time, `intake_events`,
+  `transferred_slots`, `prior_intakes`, one active debit per dose instead of
+  one debit ever. `check_intake`, `apply_delta`, `guard_batch` and
+  `erase_account` are unchanged. A downgrade is refused once a plan exists.
+- Checks on disposable PostgreSQL 17: the 84 earlier backend tests passed on
+  `0009` without changes; the unmodified `verify.sql` passed (`ROLLBACK`);
+  `0009 → 0008 → 0009 → base → 0009` passed. Web 86/86 and the default build passed.
+- Next: commands for plans, times and intakes.
+
 ## 2026-12-25 - repository security hardening, review pending
 
 - Prepared from `development@3a9873fc71e59ef2110f15c05d21ab216dee3364`.
