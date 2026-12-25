@@ -32,7 +32,7 @@ def create_app(
             database = Database(config)
             resources.callback(database.close)
             app.state.database = database
-            app.state.schedule_enabled = config.schedule_enabled
+            app.state.schedule_mode = config.schedule_mode
             app.state.legacy_import_enabled = config.legacy_import_enabled
             app.state.legacy_cutover_origin = config.legacy_cutover_origin
             app.state.legacy_archive_retention_days = config.legacy_archive_retention_days

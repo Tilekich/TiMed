@@ -167,7 +167,11 @@ Visibility = Literal["private", "family"]
 
 
 class ScheduleCommand(CommandBase):
-    """Commands that need TIMED_SCHEDULE_ENABLED."""
+    """Commands that need TIMED_SCHEDULE_MODE=on."""
+
+
+# States that a dose starting today is meant in addition to one already taken today.
+AdditionalDose = Annotated[bool, Field(strict=True)]
 
 
 class NewSlot(Input):
@@ -191,6 +195,7 @@ class CreatePlan(ScheduleCommand):
     visibility: Visibility = "private"
     slots: list[NewSlot] = Field(min_length=1, max_length=50)
     replaces: ReplacedPlan | None = None
+    additional_dose: AdditionalDose = False
 
     @model_validator(mode="after")
     def validate_plan(self):
@@ -219,6 +224,7 @@ class AddSlot(ScheduleCommand):
     local_time: ClockTime
     starts_on: CalendarDate
     remind_before_min: ReminderLead | None = None
+    additional_dose: AdditionalDose = False
 
 
 class EndSlot(ScheduleCommand):

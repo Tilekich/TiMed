@@ -1,4 +1,5 @@
 from pathlib import Path
+from typing import Literal
 
 from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -51,7 +52,7 @@ class Settings(DatabaseSettings):
     pool_timeout_seconds: int = Field(default=3, ge=1)
     statement_timeout_ms: int = Field(default=3000, ge=1)
     auth_enabled: bool = False
-    schedule_enabled: bool = False
+    schedule_mode: Literal["off", "read_only", "on"] = "off"
     legacy_import_enabled: bool = False
     legacy_cutover_origin: str | None = None
     legacy_archive_retention_days: int | None = Field(default=None, ge=1, le=3650)

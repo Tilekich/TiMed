@@ -57,7 +57,7 @@ class Transfer(Schedule):
                                headers=headers or api.alice, json=body)
 
     def moved(self):
-        reply = self.post({"plan": self.source}, "/status")
+        reply = self.post({"plan": self.source, "zone": ZONE}, "/status")
         assert reply.status_code == 200, reply.text
         return reply.json()["transferred"]
 
@@ -68,7 +68,7 @@ class Transfer(Schedule):
 @pytest.fixture
 def local(api, monkeypatch):
     monkeypatch.setattr(schedule, "now", lambda: MIDDAY)
-    api.client.app.state.schedule_enabled = True
+    api.client.app.state.schedule_mode = "on"
     try:
         yield Transfer(api)
     finally:
@@ -167,9 +167,9 @@ def test_transfer_rejects_forged_changed_or_foreign_input(local):
     assert local.post(local.body(), headers=local.plain).json()["detail"] == "unmanaged_cutover_origin"
     api.register(api.bob)
     assert local.post(local.body(), headers={**api.bob, "Origin": ORIGIN}).status_code == 404
-    api.client.app.state.schedule_enabled = False
+    api.client.app.state.schedule_mode = "off"
     assert local.post(local.body()).json() == {"detail": "schedule_unavailable"}
-    api.client.app.state.schedule_enabled = True
+    api.client.app.state.schedule_mode = "on"
     with api.owner.connect() as db:
         for table in ("plans", "slots", "transferred_slots", "prior_intakes"):
             assert db.scalar(text(f"SELECT count(*) FROM app.{table}")) == 0

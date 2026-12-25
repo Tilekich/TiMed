@@ -82,13 +82,14 @@ class Schedule:
         return result.json()["items"]
 
     def events(self, slot, local_day):
-        return self.api.get(f"/intakes/{intake_id(slot, local_day)}/events").json()["items"]
+        """Oldest first, as they happened."""
+        return self.api.get(f"/intakes/{intake_id(slot, local_day)}/events").json()["items"][::-1]
 
 
 @pytest.fixture
 def plans(inventory, monkeypatch):
     monkeypatch.setattr(schedule, "now", lambda: MIDDAY)
-    inventory.client.app.state.schedule_enabled = True
+    inventory.client.app.state.schedule_mode = "on"
     try:
         yield Schedule(inventory)
     finally:
@@ -295,7 +296,7 @@ def test_resolve_only_then_late_original_and_disabled_setting(plans):
     url = f"/v1/households/{api.household}/commands?resolve_only=true"
     lost, done = plans.take(slot, day(), batch), plans.mark("intake.miss", slot, day(-1))
     plans.ok(done)
-    api.client.app.state.schedule_enabled = False
+    api.client.app.state.schedule_mode = "off"
     # Existing work is unaffected and an uncertain command can still be settled, but nothing new runs.
     plans.refuse(plans.take(slot, day(-2), batch), 409, "schedule_unavailable")
     plans.refuse(done, 409, "schedule_unavailable")
@@ -307,7 +308,7 @@ def test_resolve_only_then_late_original_and_disabled_setting(plans):
     api.apply("stock.credit", batch, base_version=2, quantity="1")
     with api.owner.connect() as db:
         assert db.scalar(text("SELECT count(*) FROM app.plans")) == 1
-    api.client.app.state.schedule_enabled = True
+    api.client.app.state.schedule_mode = "on"
     plans.refuse(lost, 409, "command_not_applied")
     assert plans.intakes(day(-1))[0]["state"] == "missed"
     api.check_ledger(batch, "6", 2)

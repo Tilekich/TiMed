@@ -11,7 +11,8 @@ from sqlalchemy import text
 
 from timed.inventory.changes import CommandFailure
 from timed.inventory.models import CalendarDate, ClockTime, Dose, Input, NewSlot, ZoneName
-from timed.inventory.schedule import MAX_ACTIVE_SLOTS, add_plan, load_zone, today
+from timed.inventory.routes import SCHEDULE_REFUSALS
+from timed.inventory.schedule import MAX_ACTIVE_SLOTS, add_plan, day_start, debits_by_hand, load_zone, today
 from timed.legacy_cutover import browser_matches, require_origin, require_record
 from timed.legacy_import import LegacyID, Plan, digest, encode, fail, legacy_id, scoped, submit
 
@@ -39,6 +40,8 @@ class Transfer(Input):
     # Doses of the first day that the user says the imported balance already reflects.
     already_counted: list[LegacyID] = Field(max_length=MAX_ACTIVE_SLOTS)
     history: Literal["all", "transition_day"]
+    # Today's manual decreases of these medicines that the user has seen while answering.
+    debits: list[UUID] = Field(default_factory=list, max_length=1000)
 
     @model_validator(mode="after")
     def references(self):
@@ -60,21 +63,36 @@ class Transfer(Input):
 
 class Source(Input):
     plan: Plan
+    zone: ZoneName
 
 
-def require_schedule(request: Request):
-    if not request.app.state.schedule_enabled:
-        raise fail(404, "schedule_unavailable")
+class Settlement(Input):
+    command_id: UUID
 
 
-def require_active(request, session, scope, plan):
+def require_active(request, session, scope, plan=None):
     require_origin(request)
     imported = require_record(session, scope)
     if not browser_matches(request, imported):
         raise fail(409, "legacy_cutover_required")
-    if imported.plan_hash != digest(plan):
+    if plan is not None and imported.plan_hash != digest(plan):
         raise fail(409, "cutover_plan_changed")
     return imported
+
+
+def recorded(session, scope):
+    return session.execute(text("""
+        SELECT request_hash, status FROM sync.commands
+        WHERE id = :command AND household_id = :household AND actor_id = app.actor()
+    """), scope).one_or_none()
+
+
+def register(session, scope, request_hash):
+    return session.scalar(text("""
+        INSERT INTO sync.commands (id, household_id, actor_id, request_hash, status)
+        VALUES (:command, :household, app.actor(), :digest, 'pending')
+        ON CONFLICT (id) DO NOTHING RETURNING true
+    """), {**scope, "digest": request_hash})
 
 
 def selected_marks(data):
@@ -98,26 +116,31 @@ def transfer(request, household_id, cabinet_id, data, identity):
         request_hash = sha256(encode({"purpose": "legacy-schedule-v1", "household": str(household_id),
                                       "cabinet": str(cabinet_id),
                                       **data.model_dump(mode="json", exclude={"command_id"})}).encode()).hexdigest()
-        if not session.scalar(text("""
-            INSERT INTO sync.commands (id, household_id, actor_id, request_hash, status)
-            VALUES (:command, :household, app.actor(), :digest, 'pending')
-            ON CONFLICT (id) DO NOTHING RETURNING true
-        """), {**scope, "digest": request_hash}):
-            # A completed transfer answers the same way later, even after midnight.
-            if session.scalar(text("""
-                SELECT EXISTS (SELECT FROM sync.commands WHERE id = :command AND household_id = :household
-                    AND actor_id = app.actor() AND request_hash = :digest AND status = 'applied')
-            """), {**scope, "digest": request_hash}):
+        previous = recorded(session, scope)
+        if previous is not None:
+            # A completed transfer answers the same way later: after midnight and in any mode.
+            if previous.status == "applied" and previous.request_hash == request_hash:
                 return receipt
+            raise fail(409, "command_not_applied" if previous.status == "rejected" else "command_id_conflict")
+        mode = request.app.state.schedule_mode
+        if mode != "on":
+            raise fail(404 if mode == "off" else 409, SCHEDULE_REFUSALS[mode])
+        if not register(session, scope, request_hash):
             raise fail(409, "command_id_conflict")
         try:
-            if data.starts_on != today(load_zone(session, data.zone)):
+            zone = load_zone(session, data.zone)
+            if data.starts_on != today(zone):
                 raise fail(409, "transition_day_changed")
             slots = {row.id: legacy_id(imported.id, "slot", row.id) for group in data.groups for row in group.reminders}
             if session.scalar(text("SELECT EXISTS (SELECT FROM app.transferred_slots WHERE slot_id = ANY(:slots))"),
                               {"slots": list(slots.values())}):
                 raise fail(409, "already_transferred")
             medicines = {row.id: row.med_id for row in data.plan.reminders}
+            items = {legacy_id(imported.id, "item", medicines[name]) for name in slots}
+            debits = debits_by_hand(session, household_id, day_start(zone))
+            if not {row.id for row in debits if row.item_id in items} <= set(data.debits):
+                # The answers about today were given without knowing of this decrease.
+                raise fail(409, "manual_debits_changed")
             for group in data.groups:
                 first = min(row.id for row in group.reminders)
                 add_plan(session, scope, legacy_id(imported.id, "schedule", first),
@@ -151,22 +174,51 @@ def transfer(request, household_id, cabinet_id, data, identity):
 
 
 def progress(request, household_id, cabinet_id, data, identity):
-    """Which reminders have moved: lets a reopened browser continue after a lost answer."""
+    """Which reminders have moved, and which decreases of today the user has to explain."""
     with scoped(request, household_id, cabinet_id, identity=identity) as (session, scope):
         imported = require_active(request, session, scope, data.plan)
+        try:
+            since = day_start(load_zone(session, data.zone))
+        except CommandFailure as error:
+            raise fail(409, error.reason) from None
+        debits = debits_by_hand(session, household_id, since)
         moved = set(session.scalars(text("SELECT slot_id FROM app.transferred_slots WHERE import_id = :id"),
                                     {"id": imported.id}))
-    return {"import_id": str(imported.id), "transferred": [
-        row.id for row in data.plan.reminders if legacy_id(imported.id, "slot", row.id) in moved]}
+    medicines = {legacy_id(imported.id, "item", row.id): row.id for row in data.plan.batches}
+    return {
+        "import_id": str(imported.id),
+        "transferred": [row.id for row in data.plan.reminders if legacy_id(imported.id, "slot", row.id) in moved],
+        "debits": [{"id": str(row.id), "med_id": medicines[row.item_id], "quantity": format(row.quantity, "f"),
+                    "occurred_at": row.occurred_at.isoformat()} for row in debits if row.item_id in medicines],
+    }
+
+
+def settle(request, household_id, cabinet_id, data, identity):
+    """Close an unanswered transfer: it has either applied already or never will."""
+    with scoped(request, household_id, cabinet_id, write=True, identity=identity) as (session, scope):
+        require_active(request, session, scope)
+        scope |= {"command": data.command_id}
+        previous = recorded(session, scope)
+        if previous is None:
+            if not register(session, scope, sha256(f"retired:{data.command_id}".encode()).hexdigest()):
+                raise fail(409, "command_id_conflict")
+            session.execute(text("""
+                UPDATE sync.commands SET status = 'rejected' WHERE id = :command AND household_id = :household
+            """), scope)
+        applied = previous is not None and previous.status == "applied"
+    return {"command_id": str(data.command_id), "status": "applied" if applied else "not_applied"}
 
 
 @router.post("", openapi_extra={"requestBody": {"required": True, "content": {"application/json": {}}}})
 async def apply(request: Request, response: Response, household_id: UUID, cabinet_id: UUID):
-    require_schedule(request)
     return await submit(request, response, household_id, cabinet_id, Transfer, transfer, require_import=False)
 
 
 @router.post("/status", openapi_extra={"requestBody": {"required": True, "content": {"application/json": {}}}})
 async def status(request: Request, response: Response, household_id: UUID, cabinet_id: UUID):
-    require_schedule(request)
     return await submit(request, response, household_id, cabinet_id, Source, progress, require_import=False)
+
+
+@router.post("/resolve", openapi_extra={"requestBody": {"required": True, "content": {"application/json": {}}}})
+async def resolve(request: Request, response: Response, household_id: UUID, cabinet_id: UUID):
+    return await submit(request, response, household_id, cabinet_id, Settlement, settle, require_import=False)

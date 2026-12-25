@@ -18,6 +18,7 @@ from timed.legacy_cutover import inventory_writer_allowed
 router = APIRouter(prefix="/v1/households/{household_id}", tags=["inventory"])
 PageSize = Annotated[int, Query(ge=1, le=100)]
 _NO_STORE = {"Cache-Control": "no-store"}
+SCHEDULE_REFUSALS = {"off": "schedule_unavailable", "read_only": "schedule_read_only"}
 _CABINET = "/cabinets/{cabinet_id}"
 _BATCH = _CABINET + "/batches/{batch_id}"
 _ALLOWED = text("SELECT app.allowed(:household, :writing)")
@@ -197,10 +198,10 @@ def command(request: Request, response: Response, household_id: UUID, body: Inve
         if resolve_only:
             require_cabinet(session, household_id, body.cabinet_id)
             result = execute_command(session, household_id, body, resolve_only=True)
-        elif isinstance(body, ScheduleCommand) and not request.app.state.schedule_enabled:
+        elif isinstance(body, ScheduleCommand) and request.app.state.schedule_mode != "on":
             # Not recorded: a command sent earlier keeps its outcome, available through resolve_only.
             result = CommandResult(command_id=body.command_id, entity_id=body.entity_id, status="conflict",
-                                   reason="schedule_unavailable")
+                                   reason=SCHEDULE_REFUSALS[request.app.state.schedule_mode])
         elif inventory_writer_allowed(request, session, household_id, body.cabinet_id):
             result = execute_command(session, household_id, body)
         else:

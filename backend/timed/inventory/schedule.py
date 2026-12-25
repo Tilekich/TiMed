@@ -23,6 +23,8 @@ ERROR_STATUS = {
     "invalid_transition": 409,
     "schedule_limit": 409,
     "schedule_unavailable": 409,
+    "schedule_read_only": 409,
+    "dose_marked_today": 409,
     "day_outside_plan": 422,
     "future_day": 422,
     "batch_mismatch": 422,
@@ -50,6 +52,20 @@ def now() -> datetime:
 def intake_id(slot_id: UUID, local_day: date) -> UUID:
     """Every client derives the same ID, so one dose can never become two records."""
     return uuid5(slot_id, local_day.isoformat())
+
+
+def day_start(zone: ZoneInfo) -> datetime:
+    return due_at(today(zone), time(), zone)
+
+
+def debits_by_hand(session: Session, household_id: UUID, since: datetime):
+    """Decreases made with the stock button. One of them may be a dose that is not marked yet."""
+    return session.execute(text("""
+        SELECT m.id, b.item_id, -m.delta AS quantity, m.occurred_at
+        FROM app.movements m JOIN app.batches b ON b.household_id = m.household_id AND b.id = m.batch_id
+        WHERE m.household_id = :household AND m.kind = 'adjust' AND m.delta < 0 AND m.occurred_at >= :since
+        ORDER BY m.occurred_at, m.id
+    """), {"household": household_id, "since": since}).all()
 
 
 def due_at(local_day: date, local_time: time, zone: ZoneInfo) -> datetime:
@@ -144,6 +160,17 @@ def _check_start(starts_on: date, zone: ZoneInfo) -> None:
         raise CommandFailure("day_outside_plan")
 
 
+def _check_extra_dose(session: Session, scope: dict, item_id: UUID, starts_on: date, zone: ZoneInfo) -> None:
+    """Moving a time after the dose was taken must not ask for that dose again today."""
+    day = today(zone)
+    if starts_on <= day and session.scalar(text(f"""
+        SELECT EXISTS (SELECT FROM {_OWN_SLOTS} AND p.item_id = :item AND (
+            EXISTS (SELECT FROM app.occurrences o WHERE o.slot_id = s.id AND o.local_day = :day AND o.state = 'taken')
+            OR EXISTS (SELECT FROM app.prior_intakes x WHERE x.slot_id = s.id AND x.local_day = :day)))
+    """), {**scope, "item": item_id, "day": day}):
+        raise CommandFailure("dose_marked_today")
+
+
 def _marks(session: Session, scope: dict, column: str, entity_id: UUID, after: date | None) -> bool:
     """With a day: taken, missed or counted doses after it. Without one: any trace that must survive."""
     return session.scalar(text(f"""
@@ -190,7 +217,9 @@ def _end_plan(session: Session, scope: dict, plan, base_version: int, last_day: 
 
 
 def _create_plan(session: Session, scope: dict, command: CreatePlan) -> None:
-    _check_start(command.starts_on, load_zone(session, command.zone))
+    zone = load_zone(session, command.zone)
+    _check_start(command.starts_on, zone)
+    kept = set()
     if command.replaces is not None:
         old = _own_plan(session, scope, command.replaces.plan_id)
         if old.item_id != command.item_id:
@@ -198,8 +227,14 @@ def _create_plan(session: Session, scope: dict, command: CreatePlan) -> None:
         last_day = command.starts_on - timedelta(days=1)
         if old.version != command.replaces.base_version:
             raise CommandFailure("stale_version", old.version)
+        kept = set(session.scalars(text("""
+            SELECT local_time FROM app.slots WHERE household_id = :household AND plan_id = :plan
+              AND deleted_at IS NULL AND COALESCE(ends_on, 'infinity') >= CAST(:first AS date)
+        """), {**scope, "plan": old.id, "first": command.starts_on}))
         if old.ends_on is None or old.ends_on > last_day:
             _end_plan(session, scope, old, command.replaces.base_version, last_day)
+    if not command.additional_dose and any(time.fromisoformat(slot.local_time) not in kept for slot in command.slots):
+        _check_extra_dose(session, scope, command.item_id, command.starts_on, zone)
     add_plan(session, scope, command.entity_id, command.item_id, Decimal(command.dose), command.starts_on,
              command.ends_on, command.zone, command.visibility, command.slots)
 
@@ -208,7 +243,10 @@ def _create_slot(session: Session, scope: dict, command: AddSlot) -> None:
     plan = _own_plan(session, scope, command.plan_id)
     if command.starts_on < plan.starts_on or (plan.ends_on is not None and command.starts_on > plan.ends_on):
         raise CommandFailure("day_outside_plan")
-    _check_start(command.starts_on, ZoneInfo(plan.zone))
+    zone = ZoneInfo(plan.zone)
+    _check_start(command.starts_on, zone)
+    if not command.additional_dose:
+        _check_extra_dose(session, scope, plan.item_id, command.starts_on, zone)
     slot = NewSlot(id=command.entity_id, local_time=command.local_time, remind_before_min=command.remind_before_min)
     _add_slot(session, scope, plan.id, plan.item_id, slot, command.starts_on, plan.ends_on, command.starts_on)
     _check_limit(session, scope)

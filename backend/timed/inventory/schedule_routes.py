@@ -12,10 +12,11 @@ from sqlalchemy import text
 
 from timed.inventory.models import UTCInstant, Visibility, iso_date
 from timed.inventory.routes import _NO_STORE, _not_found, _transaction
-from timed.inventory.schedule import FIRST_DAY, LAST_DAY, due_at, intake_id, today
+from timed.inventory.schedule import FIRST_DAY, LAST_DAY, day_start, debits_by_hand, due_at, intake_id, today
 
 router = APIRouter(prefix="/v1/households/{household_id}", tags=["schedule"])
 MAX_DAYS = 31
+EVENTS_PAGE = 200
 Day = Annotated[date, BeforeValidator(iso_date)]
 
 
@@ -25,6 +26,8 @@ class Slot(BaseModel):
     remind_before_min: int | None
     starts_on: date
     ends_on: date | None
+    # The earliest day it may end on without losing history; null means that nothing was ever marked.
+    earliest_end: date | None
     version: int
 
 
@@ -36,16 +39,20 @@ class Plan(BaseModel):
     dose: Decimal
     starts_on: date
     ends_on: date | None
+    earliest_end: date | None
     zone: str
     today: date
     visibility: Visibility
     own: bool
     editable: bool
     version: int
+    # Stock of this medicine decreased by hand today: possibly the same dose. Only for one's own plan.
+    debited_today: Decimal | None
     slots: list[Slot]
 
 
 class Plans(BaseModel):
+    mode: Literal["read_only", "on"]
     items: list[Plan]
 
 
@@ -67,6 +74,8 @@ class Intake(BaseModel):
     marked_at: UTCInstant | None
     batch_id: UUID | None
     version: int
+    # False for a day the plan no longer covers: only its history remains.
+    in_plan: bool
     own: bool
     editable: bool
 
@@ -84,11 +93,13 @@ class IntakeEvent(BaseModel):
 
 
 class IntakeEvents(BaseModel):
+    """Newest first. `next_before` continues with older ones."""
     items: list[IntakeEvent]
+    next_before: int | None
 
 
 def require_schedule(request: Request) -> None:
-    if not request.app.state.schedule_enabled:
+    if request.app.state.schedule_mode == "off":
         raise HTTPException(404, "schedule_unavailable", headers=_NO_STORE)
 
 
@@ -99,7 +110,9 @@ def _slots(session, household_id: UUID):
                p.starts_on, p.ends_on, p.version AS plan_version, p.for_account = app.actor() AS own,
                p.for_account = app.actor() AND app.allowed(p.household_id, true) AS editable,
                s.id AS slot_id, s.local_time, s.remind_before_min, s.version,
-               {FIRST_DAY} AS first_day, {LAST_DAY} AS last_day
+               {FIRST_DAY} AS first_day, {LAST_DAY} AS last_day,
+               greatest((SELECT max(o.local_day) FROM app.occurrences o WHERE o.slot_id = s.id),
+                        (SELECT max(x.local_day) FROM app.prior_intakes x WHERE x.slot_id = s.id)) AS latest_mark
         FROM app.plans p JOIN app.items i ON i.household_id = p.household_id AND i.id = p.item_id
         LEFT JOIN app.slots s ON s.household_id = p.household_id AND s.plan_id = p.id AND s.deleted_at IS NULL
         WHERE p.household_id = :household AND p.deleted_at IS NULL
@@ -113,6 +126,9 @@ def plans(request: Request, response: Response, household_id: UUID,
     require_schedule(request)
     with _transaction(request, household_id) as session:
         rows = _slots(session, household_id)
+        starts = {name: day_start(ZoneInfo(name)) for name in {row.zone for row in rows if row.own}}
+        debits = debits_by_hand(session, household_id, min(starts.values())) if starts else []
+    writable = request.app.state.schedule_mode == "on"
     result: dict[UUID, Plan] = {}
     for row in rows:
         plan = result.get(row.plan_id)
@@ -122,15 +138,21 @@ def plans(request: Request, response: Response, household_id: UUID,
                 continue
             plan = result[row.plan_id] = Plan(
                 id=row.plan_id, item_id=row.item_id, display_name=row.display_name, unit=row.unit, dose=row.dose,
-                starts_on=row.starts_on, ends_on=row.ends_on, zone=row.zone, today=day, visibility=row.visibility,
-                own=row.own, editable=row.editable, version=row.plan_version, slots=[],
+                starts_on=row.starts_on, ends_on=row.ends_on, earliest_end=None, zone=row.zone, today=day,
+                visibility=row.visibility, own=row.own, editable=row.editable and writable, version=row.plan_version,
+                debited_today=sum((debit.quantity for debit in debits if debit.item_id == row.item_id
+                                   and debit.occurred_at >= starts[row.zone]), Decimal(0)) if row.own else None,
+                slots=[],
             )
         if row.slot_id is not None:
+            earliest = max(row.first_day, row.latest_mark) if row.own and row.latest_mark else None
+            if earliest is not None:
+                plan.earliest_end = max(earliest, plan.earliest_end or earliest)
             plan.slots.append(Slot(id=row.slot_id, local_time=f"{row.local_time:%H:%M}",
                                    remind_before_min=row.remind_before_min, starts_on=row.first_day,
-                                   ends_on=row.last_day, version=row.version))
+                                   ends_on=row.last_day, earliest_end=earliest, version=row.version))
     response.headers.update(_NO_STORE)
-    return Plans(items=list(result.values()))
+    return Plans(mode=request.app.state.schedule_mode, items=list(result.values()))
 
 
 @router.get("/intakes")
@@ -153,8 +175,9 @@ def intakes(request: Request, response: Response, household_id: UUID,
             SELECT slot_id, local_day, local_time, quantity, marked_at, origin FROM app.prior_intakes
             WHERE household_id = :household AND local_day BETWEEN :first AND :last
         """), params) if row.slot_id in slots}
-    # Marks made before the transfer stay visible even for days before the plan began.
-    doses = set(prior)
+    writable = request.app.state.schedule_mode == "on"
+    # Marks made before the transfer, and undone ones, stay visible even outside the days of the plan.
+    doses = set(prior) | {key for key in marks if key[0] in slots}
     for slot in slots.values():
         start, end = max(first, slot.first_day), min(last, slot.last_day or last)
         doses.update((slot.slot_id, start + timedelta(days=offset)) for offset in range((end - start).days + 1))
@@ -163,6 +186,7 @@ def intakes(request: Request, response: Response, household_id: UUID,
         slot, mark, before = slots[slot_id], marks.get((slot_id, day)), prior.get((slot_id, day))
         clock = before.local_time if before else slot.local_time
         marked = mark is not None and mark.state != "pending"
+        in_plan = slot.first_day <= day and (slot.last_day is None or day <= slot.last_day)
         result.append(Intake(
             id=intake_id(slot_id, day), slot_id=slot_id, plan_id=slot.plan_id, item_id=slot.item_id,
             display_name=slot.display_name, unit=slot.unit, quantity=before.quantity if before else slot.dose,
@@ -172,7 +196,7 @@ def intakes(request: Request, response: Response, household_id: UUID,
             origin=before.origin if before else "server" if marked else None,
             marked_at=before.marked_at if before else mark.marked_at if mark else None,
             batch_id=mark.batch_id if mark else None, version=mark.version if mark else 0,
-            own=slot.own, editable=slot.editable and before is None,
+            in_plan=in_plan, own=slot.own, editable=writable and slot.editable and in_plan and before is None,
         ))
     result.sort(key=lambda row: (row.local_day, row.local_time, row.display_name, row.id))
     response.headers.update(_NO_STORE)
@@ -180,16 +204,20 @@ def intakes(request: Request, response: Response, household_id: UUID,
 
 
 @router.get("/intakes/{occurrence_id}/events")
-def events(request: Request, response: Response, household_id: UUID, occurrence_id: UUID) -> IntakeEvents:
+def events(request: Request, response: Response, household_id: UUID, occurrence_id: UUID,
+           before: Annotated[int | None, Query(ge=1, le=2**63 - 1)] = None) -> IntakeEvents:
     require_schedule(request)
     with _transaction(request, household_id) as session:
         rows = session.execute(text("""
             SELECT version, CASE previous WHEN 'pending' THEN 'unmarked' ELSE previous END AS previous,
                    CASE state WHEN 'pending' THEN 'unmarked' ELSE state END AS state, marked_at, recorded_at
             FROM app.intake_events WHERE household_id = :household AND occurrence_id = :occurrence
-            ORDER BY version LIMIT 200
-        """), {"household": household_id, "occurrence": occurrence_id}).mappings().all()
+              AND (CAST(:before AS bigint) IS NULL OR version < :before)
+            ORDER BY version DESC LIMIT :cap
+        """), {"household": household_id, "occurrence": occurrence_id, "before": before,
+               "cap": EVENTS_PAGE + 1}).mappings().all()
         if not rows:
             raise _not_found()
     response.headers.update(_NO_STORE)
-    return IntakeEvents(items=rows)
+    more = len(rows) > EVENTS_PAGE
+    return IntakeEvents(items=rows[:EVENTS_PAGE], next_before=rows[EVENTS_PAGE - 1]["version"] if more else None)
