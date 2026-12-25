@@ -1,5 +1,31 @@
 # TiMed - progress
 
+## 2026-12-25 - stage 6.1 completed in `development`
+
+- [PR #13](https://github.com/Tilekich/TiMed/pull/13) merged with a merge commit,
+  `a23a4b5c156b65918838fbce7944a362ffc2710f`, from the reviewed head
+  `b417534c7515b08c5d9c1998efe8a9b130273e48`. The merged tree is identical to the
+  reviewed one. `main` (`875f79d`) and production are unchanged.
+- The server schedule is off by default (`TIMED_SCHEDULE_MODE=off`) and has not been
+  enabled for anyone.
+- Independent review, round 1 on `9270a82`: REQUEST_CHANGES with 1 P1, 6 P2 and 13 P3.
+  Round 2 on `b417534`: PASS. All P1 and P2 are closed, 11 P3 are closed and 2 are
+  accepted as partly closed; 9 new P3 were recorded for later.
+- After the merge: Web 113/113 and both builds locally; the `Tests` workflow, started by
+  hand on `development`, passed (backend 126 passed, 2 skipped; Web 113/113), as did the
+  secret scan and the Vercel deployment. The two skipped tests passed before the merge on
+  the same code: Keycloak 26.8.4 1/1 and the catalog speed test.
+- Required before the schedule is enabled for real users:
+  1. readiness must check the schema version, with one documented deployment order;
+  2. the server must guard against a second debit after a manual decrease, including a
+     stale page and a mark made after midnight;
+  3. the interface must not suggest removing other scheduled doses;
+  4. the change of day must not discard entered data or report an update that failed.
+- Also before the pilot: three missing regression tests found by mutation testing, the
+  retention period of the intake history, physical phones, a real screen reader and
+  PostgreSQL TLS. The `Tests` workflow does not run by itself after a merge.
+- Next: stage 6.2, receipts on the server. Not started; it needs its own approval.
+
 ## 2026-12-25 - stage 6.1, fixes after the independent review
 
 - The first independent review of [PR #13](https://github.com/Tilekich/TiMed/pull/13)
