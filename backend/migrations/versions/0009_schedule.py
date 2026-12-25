@@ -48,6 +48,9 @@ def upgrade() -> None:
         FROM pg_catalog.pg_roles r WHERE r.rolname = current_user
     """).scalar_one_or_none():
         raise RuntimeError("Migrate as the existing app and sync schema owner without SUPERUSER or BYPASSRLS")
+    run("LOCK TABLE sync.commands IN SHARE ROW EXCLUSIVE MODE")
+    if run("SELECT EXISTS (SELECT FROM sync.commands WHERE status='pending')").scalar_one():
+        raise RuntimeError("Cannot migrate with unfinished commands: settle them and stop writers first")
     run("""
         ALTER TABLE app.slots ADD COLUMN starts_on date, ADD COLUMN ends_on date,
           ADD CONSTRAINT slot_days CHECK (ends_on>=starts_on);
@@ -55,6 +58,9 @@ def upgrade() -> None:
         CREATE UNIQUE INDEX active_slot ON app.slots(plan_id,local_time)
           WHERE deleted_at IS NULL AND ends_on IS NULL;
         GRANT UPDATE(ends_on) ON app.slots TO timed_runtime;
+        -- Erasing an account looks for references by these keys among everyone's rows.
+        CREATE INDEX slots_by_plan ON app.slots(plan_id);
+        CREATE INDEX plans_by_item ON app.plans(item_id);
 
         -- A local reminder moves once: its time ID is derived from the import.
         CREATE TABLE app.transferred_slots (
@@ -68,6 +74,7 @@ def upgrade() -> None:
             REFERENCES app.legacy_imports(id,owner_id,household_id) ON DELETE CASCADE,
           UNIQUE (slot_id,household_id,import_id,owner_id)
         );
+        CREATE INDEX transferred_by_import ON app.transferred_slots(import_id);
         -- Already part of the imported balance, so these never touch the stock ledger.
         CREATE TABLE app.prior_intakes (
           id uuid PRIMARY KEY,
@@ -98,7 +105,7 @@ def upgrade() -> None:
           FOREIGN KEY (household_id,occurrence_id) REFERENCES app.occurrences(household_id,id) ON DELETE CASCADE,
           FOREIGN KEY (household_id,command_id) REFERENCES sync.commands(household_id,id)
         );
-        CREATE INDEX pending_command ON sync.commands(household_id,actor_id) WHERE status='pending';
+        CREATE INDEX intake_events_command ON app.intake_events(household_id,command_id);
 
         CREATE FUNCTION app.check_occurrence_day() RETURNS trigger LANGUAGE plpgsql
         SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
@@ -142,14 +149,21 @@ def upgrade() -> None:
         CREATE TRIGGER transferred_owner BEFORE INSERT ON app.transferred_slots
           FOR EACH ROW EXECUTE FUNCTION app.check_transferred_slot();
 
+        -- The caller names the command it is executing. Like expect_version, it lasts for one transaction.
+        CREATE FUNCTION sync.bind_command(command uuid) RETURNS void LANGUAGE plpgsql AS $$
+        BEGIN
+          PERFORM set_config('timed.command',concat(pg_current_xact_id(),':',command),true);
+        END $$;
         CREATE FUNCTION app.record_intake() RETURNS trigger LANGUAGE plpgsql
         SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
-        DECLARE cmd uuid;
+        DECLARE cmd uuid; bound text := current_setting('timed.command',true);
         BEGIN
-          SELECT c.id INTO cmd FROM app.slots s JOIN app.plans p ON p.id=s.plan_id
-            JOIN sync.commands c ON c.household_id=p.household_id AND c.actor_id=p.for_account
-            WHERE s.id=NEW.slot_id AND c.status='pending' LIMIT 1;
-          IF cmd IS NULL THEN RAISE EXCEPTION 'intake requires a command' USING ERRCODE='23514'; END IF;
+          IF split_part(bound,':',1)=pg_current_xact_id()::text THEN
+            SELECT c.id INTO cmd FROM app.slots s JOIN app.plans p ON p.id=s.plan_id
+              JOIN sync.commands c ON c.household_id=p.household_id AND c.actor_id=p.for_account
+              WHERE s.id=NEW.slot_id AND c.id=split_part(bound,':',2)::uuid AND c.status='pending';
+          END IF;
+          IF cmd IS NULL THEN RAISE EXCEPTION 'intake requires its command' USING ERRCODE='23514'; END IF;
           INSERT INTO app.intake_events(occurrence_id,version,household_id,command_id,previous,state,marked_at)
             VALUES(NEW.id,NEW.version,NEW.household_id,cmd,CASE WHEN TG_OP='UPDATE' THEN OLD.state END,
                    NEW.state,NEW.marked_at);
@@ -157,9 +171,27 @@ def upgrade() -> None:
         END $$;
         CREATE TRIGGER record_intake AFTER INSERT OR UPDATE ON app.occurrences
           FOR EACH ROW EXECUTE FUNCTION app.record_intake();
+        CREATE FUNCTION app.check_event() RETURNS trigger LANGUAGE plpgsql
+        SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+        BEGIN
+          IF NOT EXISTS(SELECT FROM sync.commands c WHERE c.id=NEW.command_id AND c.status='applied') THEN
+            RAISE EXCEPTION 'intake event requires an applied command' USING ERRCODE='23514';
+          END IF;
+          IF (NEW.state='taken' AND NEW.previous IS DISTINCT FROM 'taken' AND NOT EXISTS(
+                SELECT FROM app.movements m WHERE m.command_id=NEW.command_id AND m.kind='take'
+                  AND m.occurrence_id=NEW.occurrence_id))
+            OR (NEW.previous='taken' AND NEW.state<>'taken' AND NOT EXISTS(
+                SELECT FROM app.movements r JOIN app.movements m ON m.id=r.reverses
+                  WHERE r.command_id=NEW.command_id AND m.occurrence_id=NEW.occurrence_id)) THEN
+            RAISE EXCEPTION 'intake event and ledger name different commands' USING ERRCODE='23514';
+          END IF;
+          RETURN NULL;
+        END $$;
+        CREATE CONSTRAINT TRIGGER check_event AFTER INSERT ON app.intake_events
+          DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION app.check_event();
 
         DROP INDEX app.one_take;
-        CREATE INDEX take_by_occurrence ON app.movements(occurrence_id) WHERE kind='take';
+        CREATE INDEX movement_by_occurrence ON app.movements(occurrence_id) WHERE occurrence_id IS NOT NULL;
         CREATE FUNCTION app.single_active_take() RETURNS trigger LANGUAGE plpgsql
         SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
         BEGIN
@@ -199,8 +231,9 @@ def upgrade() -> None:
           USING (app.allowed(household_id,false) AND EXISTS(SELECT FROM app.occurrences o WHERE o.id=occurrence_id));
         GRANT SELECT,INSERT ON app.transferred_slots,app.prior_intakes TO timed_runtime;
         GRANT SELECT ON app.intake_events TO timed_runtime;
-        REVOKE ALL ON FUNCTION app.check_occurrence_day(),app.check_prior_intake(),
-          app.check_transferred_slot(),app.record_intake(),app.single_active_take() FROM PUBLIC;
+        REVOKE ALL ON FUNCTION app.check_occurrence_day(),app.check_prior_intake(),app.check_transferred_slot(),
+          app.record_intake(),app.check_event(),app.single_active_take(),sync.bind_command(uuid) FROM PUBLIC;
+        GRANT EXECUTE ON FUNCTION sync.bind_command(uuid) TO timed_runtime;
     """)
     run(SCOPE % "WHEN 'prior_intakes' THEN EXISTS(SELECT FROM app.prior_intakes x WHERE x.id=entity_id)")
 
@@ -216,8 +249,8 @@ def downgrade() -> None:
         DROP TRIGGER record_intake ON app.occurrences;
         DROP TRIGGER single_active_take ON app.movements;
         DROP FUNCTION app.check_occurrence_day(),app.check_prior_intake(),app.check_transferred_slot(),
-          app.record_intake(),app.single_active_take();
-        DROP INDEX app.take_by_occurrence,app.active_slot,sync.pending_command;
+          app.record_intake(),app.check_event(),app.single_active_take(),sync.bind_command(uuid);
+        DROP INDEX app.movement_by_occurrence,app.active_slot,app.slots_by_plan,app.plans_by_item;
         CREATE UNIQUE INDEX one_take ON app.movements(occurrence_id) WHERE kind='take';
         ALTER TABLE app.slots DROP COLUMN starts_on,DROP COLUMN ends_on;
         CREATE UNIQUE INDEX active_slot ON app.slots(plan_id,local_time) WHERE deleted_at IS NULL;

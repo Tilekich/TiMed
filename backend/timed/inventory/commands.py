@@ -202,6 +202,8 @@ def execute_command(session: Session, household_id: UUID, command: InventoryComm
         return CommandResult(**identity, status=previous.status, reason=previous.reason,
                              server_version=previous.server_version or None)
 
+    # History names exactly this command, whatever else may be unfinished.
+    session.execute(text("SELECT sync.bind_command(:command)"), scope)
     # Retire an unrecorded ID while holding the same group lock as normal commands.
     # A delayed copy of that request must never apply after we report this outcome.
     failure = CommandFailure("command_not_applied") if resolve_only else None

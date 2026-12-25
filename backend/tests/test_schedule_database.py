@@ -30,10 +30,12 @@ def denied(session, statement, **params):
 
 
 def pending(session, api, actor=None):
-    return session.scalar(text("""
+    command_id = session.scalar(text("""
         INSERT INTO sync.commands(id, household_id, actor_id, request_hash, status)
         VALUES (gen_random_uuid(), :household, :actor, repeat('a', 64), 'pending') RETURNING id
     """), {"household": api.household, "actor": actor or api.profile["id"]})
+    session.execute(text("SELECT sync.bind_command(:id)"), {"id": command_id})
+    return command_id
 
 
 def test_application_role_cannot_write_or_rewrite_history(local):
@@ -110,8 +112,8 @@ def test_direct_concurrent_debits_and_marks_are_serialized(plans):
     occurrence = intake_id(slot, day())
     plans.ok(plans.mark("intake.miss", slot, day()))
 
-    def debit(db):
-        params = {"command": pending(db, api), "household": api.household, "batch": batch, "occurrence": occurrence}
+    def debit(db, command_id=None):
+        params = {"command": command_id or pending(db, api), "household": api.household, "batch": batch, "occurrence": occurrence}
         db.execute(text("""
             INSERT INTO app.movements(household_id, batch_id, command_id, line_no, kind, delta, occurrence_id)
             VALUES (:household, :batch, :command, 1, 'take', -1, :occurrence)
@@ -126,8 +128,7 @@ def test_direct_concurrent_debits_and_marks_are_serialized(plans):
         with api.owner.begin() as db:
             command_id = pending(db, api)
             db.execute(text("UPDATE app.occurrences SET state = 'taken' WHERE id = :id"), {"id": occurrence})
-            db.execute(text("UPDATE sync.commands SET status = 'applied' WHERE id = :id"), {"id": command_id})
-            debit(db)
+            debit(db, command_id)
             task = pool.submit(second)
             wait_for_lock(api)
         with pytest.raises(DBAPIError) as error:
@@ -297,6 +298,8 @@ def test_backup_restores_history_and_its_guards(local, monkeypatch, tmp_path, lo
                 query = text(f"SELECT to_jsonb(t) AS row FROM app.{table} t ORDER BY to_jsonb(t)::text")
                 rows = original.scalars(query).all()
                 assert rows and rows == restored.scalars(query).all(), table
+        verify = str(Path(__file__).resolve().parents[2] / "database/verify_data.sql")
+        run("psql", target, "-X", "-v", "ON_ERROR_STOP=1", "-f", verify)
         with copy.begin() as db:
             assert denied(db, "DELETE FROM app.intake_events") == "23514"
             pending(db, api)
