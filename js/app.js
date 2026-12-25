@@ -1,7 +1,8 @@
 'use strict';
 import { freshState, normalizeUser } from './storage.js';
 import { createLocalAdapter, createServerAdapter } from './inventory-data.js';
-import { createWebInventory, expiryLabel } from './web-inventory-ui.js';
+import { createWebInventory } from './web-inventory-ui.js';
+import { expiryLabel } from './expiry-label.js';
 import { createMigrationPreview, migrationEntry } from './migration-preview-ui.js';
 import { createLegacyFence } from './legacy-cutover.js';
 import { monthEnd, escapeHtml, uid, pad, dateKey, addDays, daysLeft,
@@ -91,6 +92,8 @@ const migration = createMigrationPreview({
   importTarget: (destination, signal, operation, body) => web.legacyImport(destination, signal, operation, body),
   cutoverTarget: (destination, signal, operation, body) => web.legacyCutover(destination, signal, operation, body),
   prepareCutover: (destination, signal) => web.prepareCutover(destination, signal),
+  scheduleTarget: (destination, signal, operation, body) => web.legacySchedule(destination, signal, operation, body),
+  scheduleMoved: () => web.refreshSchedule(),
   cutoverComplete: () => web.refreshCutover(),
   fence: legacyFence
 });
@@ -683,6 +686,7 @@ function renderMore(user) {
 }
 
 function renderServerToday() {
+  if (web.scheduleVisible) return web.renderSchedule();
   return `<header class="page-head"><p class="page-head__eyebrow">TiMed</p><h1>Сегодня</h1>
     <p class="page-head__sub">Серверная аптечка</p></header>
     <div class="empty in"><span class="empty__leaf">${ICON('calendar')}</span><h3>Расписание работает локально</h3>
@@ -712,7 +716,7 @@ function renderServerProfile(user) {
         <span class="menu-item__icon">${ICON('logout')}</span>
         <span class="menu-item__body"><b>Выйти / сменить аккаунт</b><small>Завершить защищённую сессию</small></span>
         ${ICON('chevron-right')}</button></div>
-    <p class="profile-footer">Чеки и расписание остаются в гостевом режиме.</p>`;
+    <p class="profile-footer">${web?.scheduleVisible ? 'Чеки остаются' : 'Чеки и расписание остаются'} в гостевом режиме.</p>`;
 }
 
 /* ============================================================
@@ -2240,7 +2244,7 @@ window.addEventListener('storage', (event) => migration.storageChanged(event));
 function handleAction(action, element) {
   const data = element.dataset;
   if (migration.action(action)) return;
-  if (web?.action(action, data)) return;
+  if (web?.action(action, data, element)) return;
   switch (action) {
     case 'tab':
       setTab(data.tab);

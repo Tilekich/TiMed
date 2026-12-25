@@ -1,6 +1,7 @@
 import { MIGRATION_SOURCES, readMigrationSource, previewProfile, createMigrationBackup, totalsByUnit } from './migration-preview.js';
 import { makeLegacyImportPlan } from './legacy-import.js';
-import { escapeHtml as E, monthEnd } from './utils.js';
+import { buildTransfer, countReminders, describeReminders, suggestGroups } from './schedule-transfer.js';
+import { dateKey, escapeHtml as E, monthEnd, uid } from './utils.js';
 
 const show = (value, missing = '—') =>
   (typeof value === 'string' && value !== '') || typeof value === 'number' ? E(value) : missing;
@@ -55,8 +56,69 @@ function serverReport(inventory) {
     <p>Сводки показаны отдельно. Партии и места автоматически не сопоставляются.</p>`;
 }
 
-function importOptions(report, cutover) {
+const precisionFields = (report) => report.batches.map((row, offset) => row.exp && !row.expiryPrecision ? `
+      <label class="field"><span class="field__label">Точность срока партии №${offset + 1}: ${show(row.name)} · ${show(row.exp)}</span>
+        <select data-legacy-precision="${offset}"><option value="">Выберите точность</option><option value="day">День</option>
+          ${monthEnd(row.exp.slice(0, 7)) === row.exp ? '<option value="month">Месяц</option>' : ''}
+        </select>
+      </label>` : '').join('');
+
+function transferOptions(report) {
+  if (!report.reminders.length) return '<p class="sheet__note">В этом профиле нет напоминаний для переноса.</p>';
+  return `<h3>Перенос расписания</h3>
+    <p class="sheet__note">Напоминания этого профиля можно перенести в серверное расписание. Для проверки сервер получит
+      те же данные, что и при импорте. Укажите ту же точность сроков. Остатки и локальные записи не изменятся.</p>
+    ${precisionFields(report)}
+    <label class="sheet__note"><input id="legacy-consent" type="checkbox"> Согласен отправить выбранные данные для серверной проверки</label>
+    <button class="btn btn--ghost" type="button" data-action="schedule-move-prepare">Подготовить перенос расписания</button>
+    <div id="legacy-prepared"></div>`;
+}
+
+function transferForm({ entries, groups, zone, today }) {
+  const past = entries.filter((entry) => entry.status === 'ready').reduce((sum, entry) => sum + entry.past, 0);
+  const failed = entries.filter((entry) => entry.status === 'error');
+  return `<p>Первый день серверного расписания: ${E(today)} (${E(zone)}).</p>
+    ${groups.map((group, index) => `<fieldset class="transfer-group"><legend>${E(group.name)} · ${E(group.dose)} ${E(group.unit)}</legend>
+      ${group.entries.map((entry) => `<div class="transfer-row">
+        <label><input type="checkbox" data-transfer-id="${E(entry.id)}" checked> ${E(entry.time)}</label>
+        ${entry.markedToday ? '<span class="form-hint">Сегодня уже отмечено: второй раз не спишется.</span>' : `
+          <label class="field"><span class="field__label">Сегодня в ${E(entry.time)}</span><select data-transfer-today="${E(entry.id)}">
+            <option value="open">Не отмечено: отмечу в TiMed</option><option value="counted">Уже вычтено из остатка</option></select></label>`}
+      </div>`).join('')}
+      ${group.entries.length > 1 ? `<label class="form-hint"><input type="checkbox" data-transfer-split="${index}"> Отдельный план для каждого времени</label>` : ''}
+    </fieldset>`).join('')}
+    ${failed.length ? section('Перенести нельзя', failed.map((entry) =>
+      `${E(entry.name)} · ${E(entry.time)} — ${E(entry.reason)}`)) : ''}
+    ${groups.length ? `<p class="sheet__note">«Уже вычтено из остатка» выбирайте, только если вы приняли эту дозу сегодня и
+        уменьшили количество до импорта. Иначе отметьте приём в TiMed, и доза спишется.</p>
+      <label class="field"><span class="field__label">Прошлые отметки (${past})</span><select id="transfer-history">
+        <option value="">Выберите</option><option value="all">Перенести все доступные отметки</option>
+        <option value="transition_day">Только обязательные за сегодня</option></select></label>
+      <label class="sheet__note"><input id="transfer-consent" type="checkbox"> Согласен хранить выбранные отметки на сервере,
+        пока существует аккаунт. Они хранятся отдельно от закрытого архива и не удаляются вместе с ним.</label>
+      <p id="transfer-counts" role="status"></p>
+      <button class="btn btn--primary" type="button" data-action="schedule-move-apply">Перенести расписание</button>` : ''}`;
+}
+
+const countsText = ({ total, moving, declined, moved, errors }) =>
+  `Всего напоминаний: ${total}. Переносим: ${moving}, не выбрано: ${declined}, перенесено раньше: ${moved}, с ошибкой: ${errors}.`;
+
+const transferErrors = {
+  schedule_unavailable: 'Серверное расписание выключено. Ничего не перенесено.',
+  legacy_cutover_required: 'Переносить расписание может только браузер, подтвердивший переключение.',
+  cutover_plan_changed: 'Профиль или точность сроков не совпадают с импортом. Проверьте выбор.',
+  transition_day_changed: 'Начался новый день. Подготовьте перенос заново.',
+  already_transferred: 'Часть напоминаний уже перенесена. Подготовьте перенос заново.',
+  time_in_use: 'У лекарства уже есть приём на это время в серверном расписании.',
+  schedule_limit: 'Больше 50 действующих времён приёма создать нельзя.',
+  item_unavailable: 'Лекарство больше не найдено в серверной аптечке.',
+  unknown_zone: 'Часовой пояс устройства не распознан сервером.',
+  invalid_plan: 'Сервер отклонил состав переноса. Подготовьте его заново.'
+};
+
+function importOptions(report, cutover, schedule) {
   if (report.errors.length) return '<p class="sheet__note">Импорт недоступен, пока есть ошибки локальной сверки.</p>';
+  if (cutover?.state === 'active' && schedule) return transferOptions(report);
   if (cutover?.state === 'active' || cutover?.state === 'read_only') {
     return '<p class="sheet__note">Здесь можно просмотреть локальный источник. Его ключи не перезаписываются.</p>';
   }
@@ -66,12 +128,7 @@ function importOptions(report, cutover) {
     <p class="sheet__note">После согласия сервер получит проверяемые поля выбранного профиля. История попадёт
       ${reviewing ? 'в отчёт только в виде счётчиков; данные записи не будут перенесены повторно.' :
         'в закрытый архив; напоминания останутся локально.'}</p>
-    ${report.batches.map((row, offset) => row.exp && !row.expiryPrecision ? `
-      <label class="field"><span class="field__label">Точность срока партии №${offset + 1}: ${show(row.name)} · ${show(row.exp)}</span>
-        <select data-legacy-precision="${offset}"><option value="">Выберите точность</option><option value="day">День</option>
-          ${monthEnd(row.exp.slice(0, 7)) === row.exp ? '<option value="month">Месяц</option>' : ''}
-        </select>
-      </label>` : '').join('')}
+    ${precisionFields(report)}
     <label class="sheet__note"><input id="legacy-consent" type="checkbox"> Согласен отправить выбранные данные для серверной проверки</label>
     <button class="btn btn--ghost" type="button" data-action="${reviewing ? 'cutover-review' : 'legacy-preview'}">
       ${reviewing ? 'Выполнить построчную сверку' : 'Проверить план импорта'}</button>
@@ -132,7 +189,8 @@ function finalReport(result, report) {
 }
 
 export function createMigrationPreview({
-  store, openSheet, sheetHead, target, readTarget, importTarget, cutoverTarget, prepareCutover, cutoverComplete, fence
+  store, openSheet, sheetHead, target, readTarget, importTarget, cutoverTarget, prepareCutover, cutoverComplete,
+  scheduleTarget, scheduleMoved, fence
 }) {
   const $ = (id) => document.getElementById(id);
   let source;
@@ -141,12 +199,13 @@ export function createMigrationPreview({
   let report;
   let prepared;
   let reviewed;
+  let moving;
 
   function clearSource() {
     controller?.abort();
     controller = null;
     source = null;
-    report = prepared = reviewed = null;
+    report = prepared = reviewed = moving = null;
   }
 
   function clear() {
@@ -220,7 +279,7 @@ export function createMigrationPreview({
     else if (element.id === 'migration-profile') {
       if (!revalidate()) return true;
       controller?.abort();
-      report = prepared = reviewed = null;
+      report = prepared = reviewed = moving = null;
       $('migration-output').replaceChildren();
       $('migration-target-output').replaceChildren();
       $('legacy-import-options').replaceChildren();
@@ -230,9 +289,14 @@ export function createMigrationPreview({
       $('migration-preview').disabled = $('migration-backup').disabled = element.value === '';
     } else if (element.matches('[data-legacy-precision], #legacy-consent')) {
       controller?.abort();
-      prepared = reviewed = null;
+      prepared = reviewed = moving = null;
       $('legacy-prepared').replaceChildren();
       $('migration-status').textContent = 'Проверьте план после изменения выбора.';
+    } else if (element.matches('[data-transfer-id], [data-transfer-today], [data-transfer-split], #transfer-history, #transfer-consent')) {
+      if (moving) {
+        moving.body = null;
+        showCounts();
+      }
     } else return false;
     return true;
   }
@@ -261,12 +325,12 @@ export function createMigrationPreview({
         output.replaceChildren();
         targetOutput.replaceChildren();
         $('migration-target').disabled = true;
-        report = prepared = reviewed = null;
+        report = prepared = reviewed = moving = null;
         $('legacy-import-options').replaceChildren();
         $('legacy-import-result').replaceChildren();
         report = previewProfile(source, index);
         output.innerHTML = localReport(report);
-        if (destination) $('legacy-import-options').innerHTML = importOptions(report, target()?.cutover);
+        if (destination) $('legacy-import-options').innerHTML = importOptions(report, target()?.cutover, target()?.schedule);
         status.textContent = 'Локальная сверка завершена.';
         $('migration-target').disabled = !destination;
       } else if (action === 'migration-backup') {
@@ -363,7 +427,7 @@ export function createMigrationPreview({
           showReceipt(result);
           if (operation === 'commit') {
             prepared = null;
-            $('legacy-import-options').innerHTML = destination && report ? importOptions(report, target()?.cutover) : '';
+            $('legacy-import-options').innerHTML = destination && report ? importOptions(report, target()?.cutover, target()?.schedule) : '';
           }
           status.textContent = 'Импорт подтверждён сервером. TiMed не переключал выбранный режим.';
         }
@@ -441,6 +505,82 @@ export function createMigrationPreview({
     }
   }
 
+  const checked = (name) => Array.from(document.querySelectorAll(`[data-transfer-${name}]:checked`));
+
+  function showCounts() {
+    const node = $('transfer-counts');
+    if (node) node.textContent = countsText(countReminders(moving.entries, new Set(checked('id').map((row) => row.dataset.transferId))));
+  }
+
+  async function runMove(operation) {
+    if (!destination || !source || !revalidate() || !report) return;
+    const status = $('migration-status');
+    if (operation === 'prepare' && !$('legacy-consent')?.checked) {
+      status.textContent = 'Подтвердите согласие на отправку выбранных данных.';
+      return;
+    }
+    if (operation === 'apply' && !moving) return;
+    controller?.abort();
+    controller = new AbortController();
+    const signal = controller.signal;
+    const current = destination;
+    const buttons = Array.from(document.querySelectorAll('[data-action^="schedule-move-"]'));
+    buttons.forEach((button) => { button.disabled = true; });
+    status.textContent = operation === 'prepare' ? 'Проверяем напоминания…' : 'Переносим расписание…';
+    try {
+      if (operation === 'prepare') {
+        moving = null;
+        $('legacy-prepared').replaceChildren();
+        const precisions = new Map(Array.from(document.querySelectorAll('[data-legacy-precision]'),
+          (node) => [Number(node.dataset.legacyPrecision), node.value]));
+        const plan = await makeLegacyImportPlan(source, Number($('migration-profile').value), report, precisions);
+        if (signal.aborted || !revalidate()) return;
+        const { transferred } = await scheduleTarget(current, signal, 'status', { plan });
+        if (signal.aborted || !revalidate()) return;
+        const today = dateKey();
+        const entries = describeReminders(report, transferred, today);
+        moving = { plan, entries, groups: suggestGroups(entries), today, body: null,
+          zone: Intl.DateTimeFormat().resolvedOptions().timeZone };
+        $('legacy-prepared').innerHTML = transferForm(moving);
+        showCounts();
+        status.textContent = moving.groups.length ? 'Проверьте группы и сегодняшние приёмы. Ничего ещё не перенесено.'
+          : countsText(countReminders(entries, new Set()));
+      } else {
+        // An unanswered transfer is repeated with the same body, so it cannot apply twice.
+        moving.body ??= buildTransfer({
+          ...moving, commandId: uid(), selected: new Set(checked('id').map((row) => row.dataset.transferId)),
+          split: new Set(checked('split').map((row) => Number(row.dataset.transferSplit))),
+          counted: new Set(Array.from(document.querySelectorAll('[data-transfer-today]'))
+            .filter((row) => row.value === 'counted').map((row) => row.dataset.transferToday)),
+          history: $('transfer-history').value, consent: $('transfer-consent').checked
+        });
+        const counts = countReminders(moving.entries, new Set(moving.body.groups.flatMap((group) => group.reminders.map((row) => row.id))));
+        const result = await scheduleTarget(current, signal, 'transfer', moving.body);
+        if (signal.aborted) return;
+        if (result.status !== 'applied' || result.command_id !== moving.body.command_id || result.times !== counts.moving) {
+          throw new Error('Сервер не подтвердил перенос. Повторите его или подготовьте заново.');
+        }
+        moving = null;
+        $('legacy-prepared').innerHTML = `<h3>Расписание перенесено</h3><p>${countsText({ ...counts }).replace('Переносим', 'Перенесено')}</p>
+          <p>Планов: ${E(result.plans)}. Прошлых отметок из локальной истории: ${E(result.imported_marks)}, указано вами:
+            ${E(result.declared_marks)}, оставлено локально: ${E(result.marks_left)}. Остатки не изменились.</p>`;
+        status.textContent = 'Перенос подтверждён сервером. Локальные данные не изменены.';
+        await scheduleMoved().catch(() => {
+          status.textContent = 'Перенос подтверждён сервером, но экран не обновился. Обновите аптечку в профиле.';
+        });
+      }
+    } catch (error) {
+      if (signal.aborted || !revalidate()) return;
+      const uncertain = operation === 'apply' && (error.uncertain || error.status === 0);
+      if (!uncertain && moving) moving.body = null;
+      status.textContent = transferErrors[error.reason] || (uncertain
+        ? 'Ответ не получен. Нажмите «Перенести расписание» ещё раз: повтор безопасен.'
+        : error.status ? 'Не удалось выполнить действие. Проверьте сессию.' : error.message);
+    } finally {
+      buttons.forEach((button) => { if (button.isConnected) button.disabled = false; });
+    }
+  }
+
   return {
     open, clear, change, revalidate,
     storageChanged(event) {
@@ -455,6 +595,8 @@ export function createMigrationPreview({
       else if (['migration-preview', 'migration-backup', 'migration-target'].includes(action)) void run(action);
       else if (['legacy-preview', 'legacy-commit', 'legacy-status', 'legacy-history', 'legacy-delete-history'].includes(action)) {
         void runImport(action.slice('legacy-'.length));
+      } else if (action === 'schedule-move-prepare' || action === 'schedule-move-apply') {
+        void runMove(action.slice('schedule-move-'.length));
       } else if (action === 'cutover-review' || action === 'cutover-activate') void runCutover(action.slice('cutover-'.length));
       else return false;
       return true;

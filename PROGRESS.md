@@ -26,9 +26,21 @@
 - `tests/test_schedule_database.py` 8/8 and `tests/test_legacy_schedule.py` 5/5:
   direct concurrent debits, foreign keys, version growth, account erasure,
   refused downgrade, backup and restore, forged input, midnight replay, and the
-  cutover barrier for every new command. Backend in total: 108 passed;
-  Keycloak and the catalog speed test were not run yet.
-- Next: Web schedule screens.
+  cutover barrier for every new command. The backup test depended on running
+  before the staging restore test, which shares its database; it now removes the
+  empty version table itself.
+- Web: `web-schedule-ui.js` (today, dose, plans, history), `schedule-transfer.js`
+  (grouping and counting of local reminders), the transfer step in
+  `migration-preview-ui.js`. The screens appear only when the server schedule is
+  on; otherwise the previous placeholder stays. A schedule failure does not hide
+  the cabinet. Local keys are only read. Web 95/95.
+- Edge headless with the real API, a synthetic identity provider and disposable
+  PostgreSQL: import, cutover, transfer with a lost answer, take, undo, miss, a
+  stale form, a lost answer with a page reload, plan create/change/share/end, history
+  before the plan, a second account, keyboard, widths 320-1440. It found one bug
+  that unit tests missed: a field named `item` is shadowed by
+  `form.elements.item`, so no plan could be created. Fixed.
+- Next: documentation, final checks, Draft PR.
 
 ## 2026-12-25 - repository security hardening, review pending
 

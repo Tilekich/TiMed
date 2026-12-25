@@ -1,8 +1,11 @@
 import { createSessionGuard, stockAmount, ApiError } from './inventory-data.js';
-import { escapeHtml as E, fmtExpiry, validDate } from './utils.js';
+import { expiryLabel } from './expiry-label.js';
+import { escapeHtml as E } from './utils.js';
+import { createScheduleUI, loadSchedule, scheduleMessages } from './web-schedule-ui.js';
 
 const MODE_KEY = 'timed.web.mode.v1';
 const conflictMessages = {
+  ...scheduleMessages,
   stale_version: 'Данные уже изменились. Список обновлён — проверьте запись перед новой командой.',
   insufficient_stock: 'Недостаточно запаса для списания.',
   command_not_applied: 'Команда не была выполнена и больше не будет применена. При необходимости введите её заново.',
@@ -16,11 +19,6 @@ const conflictMessages = {
   invalid_command: 'Сервер не принял заполненные поля. Проверьте данные и попробуйте снова.',
   no_pending: 'Эта команда уже обработана в другой вкладке. Данные обновлены.'
 };
-
-export function expiryLabel(med) {
-  return med.expiryPrecision === 'day' && validDate(med.exp)
-    ? med.exp.split('-').reverse().join('.') : fmtExpiry(med.exp);
-}
 
 export function createWebInventory({ api, store, ui, cutoverEnabled, fence }) {
   const guard = createSessionGuard();
@@ -37,6 +35,7 @@ export function createWebInventory({ api, store, ui, cutoverEnabled, fence }) {
   let journal;
   let suspended = false;
   const reads = new WeakMap();
+  const schedule = createScheduleUI({ api, ui, session: () => session, submitCommand, readInto });
 
   function modeHint(value) {
     try {
@@ -53,6 +52,7 @@ export function createWebInventory({ api, store, ui, cutoverEnabled, fence }) {
     session = undefined;
     journal = catalogChoice = catalogSearch = productPage = undefined;
     commandNotice = '';
+    schedule.clear();
     ui.clear();
     ui.hidePrivate(false);
   }
@@ -114,10 +114,11 @@ export function createWebInventory({ api, store, ui, cutoverEnabled, fence }) {
       const inventory = selected ? await api.inventory(profile, selected.id, signal) : { places: [], meds: [], units: [], items: [] };
       const pending = await api.pending(profile);
       const cutover = await cutoverState(profile, selected, signal);
+      const planned = await loadSchedule(api, profile, signal);
       if (!guard.owns(signal)) return;
       await api.verifyProfile(profile, signal);
       if (!guard.owns(signal)) return;
-      session = { profile, cabinets, cabinet: selected, signal, pending, cutover, user: {
+      session = { profile, cabinets, cabinet: selected, signal, pending, cutover, schedule: planned, user: {
         ...inventory, id: profile.id, name: profile.display_name, guest: false, reminders: [], intakes: [], purchases: []
       } };
       mode = 'server';
@@ -191,15 +192,16 @@ export function createWebInventory({ api, store, ui, cutoverEnabled, fence }) {
   }
 
   async function reload(origin) {
-    const [inventory, pending] = await Promise.all([
+    const [inventory, pending, planned] = await Promise.all([
       origin.cabinet ? api.inventory(origin.profile, origin.cabinet.id, origin.signal) : null,
-      api.pending(origin.profile)
+      api.pending(origin.profile), loadSchedule(api, origin.profile, origin.signal)
     ]);
     if (!guard.owns(origin.signal) || session !== origin) return false;
     await api.verifyProfile(origin.profile, origin.signal);
     if (!guard.owns(origin.signal) || session !== origin) return false;
     if (inventory) Object.assign(origin.user, inventory);
     origin.pending = pending;
+    origin.schedule = planned;
     ui.render();
     return true;
   }
@@ -270,7 +272,7 @@ export function createWebInventory({ api, store, ui, cutoverEnabled, fence }) {
     </div>` : ''}${commandNotice || pending ? `<div class="sheet__note" role="status">
       ${E(commandNotice || 'Есть неподтверждённая команда. Проверьте её результат перед другими изменениями.')}
       ${pending && !readOnly ? '<button class="btn btn--ghost btn--sm" type="button" data-action="server-retry">Повторить ту же команду</button>' : ''}
-      ${pending && (cutoverEnabled || readOnly) ? `<button class="btn btn--ghost btn--sm" type="button" data-action="server-resolve">
+      ${pending && (cutoverEnabled || readOnly || /^(plan|slot|intake)\./.test(pending.kind)) ? `<button class="btn btn--ghost btn--sm" type="button" data-action="server-resolve">
         Проверить результат без повтора</button>` : ''}
     </div>` : ''}`;
   }
@@ -388,6 +390,7 @@ export function createWebInventory({ api, store, ui, cutoverEnabled, fence }) {
         <button class="btn btn--ghost" type="button" data-action="edit-med" data-id="${E(batch.id)}">Срок и место</button>
         <button class="btn btn--ghost" type="button" data-action="server-add-batch" data-id="${E(batch.id)}">Добавить партию</button>
         <button class="btn btn--ghost" type="button" data-action="server-history" data-id="${E(batch.id)}">История движений</button>
+        ${schedule.enabled() ? `<button class="btn btn--ghost" type="button" data-action="schedule-new" data-item="${E(batch.itemId)}">Запланировать приём</button>` : ''}
       </div>`);
   }
 
@@ -512,7 +515,8 @@ export function createWebInventory({ api, store, ui, cutoverEnabled, fence }) {
     }, 'Не удалось проверить код в каталоге.');
   }
 
-  function action(action, data) {
+  function action(action, data, element) {
+    if (schedule.action(action, data, element)) return true;
     switch (action) {
       case 'server-auth-start': channel?.postMessage('invalidate'); break;
       case 'server-signout': signOut(); break;
@@ -548,7 +552,7 @@ export function createWebInventory({ api, store, ui, cutoverEnabled, fence }) {
       case 'server-catalog-form':
         searchCatalog({ q: form.elements.q.value.trim(), market: form.elements.market.value, by: form.elements.by.value });
         break;
-      default: return false;
+      default: return schedule.submit(form);
     }
     return true;
   }
@@ -590,7 +594,8 @@ export function createWebInventory({ api, store, ui, cutoverEnabled, fence }) {
     get readOnly() { return Boolean(session && !['regular', 'active'].includes(session.cutover.state)); },
     migrationTarget() {
       if (!session?.cabinet) return null;
-      return { ...destinationFor(session.profile, session.cabinet), cutover: session.cutover };
+      return { ...destinationFor(session.profile, session.cabinet), cutover: session.cutover,
+        schedule: schedule.enabled() };
     },
     readMigrationTarget: (destination, signal) =>
       withMigrationTarget(destination, signal, (profile, cabinet) => api.inventory(profile, cabinet, signal)),
@@ -626,6 +631,10 @@ export function createWebInventory({ api, store, ui, cutoverEnabled, fence }) {
           }
         };
       }),
+    legacySchedule: (destination, signal, operation, body) =>
+      withMigrationTarget(destination, signal, (profile, cabinet) =>
+        api.legacySchedule(profile, cabinet, operation, body, signal, fence.browser(destination))),
+    async refreshSchedule() { if (session) await reload(session); },
     refreshCutover: () => refresh(),
     boot() { if (modeHint() === 'guest') { mode = 'guest'; ui.resumeGuest(); } else void refresh({ notify: true }); },
     pagehide() { if (mode !== 'guest') { clear('checking'); renderEntry(''); } },
@@ -643,9 +652,11 @@ export function createWebInventory({ api, store, ui, cutoverEnabled, fence }) {
     change(element) {
       if (element.id === 'server-expiry-precision') setExpiryPrecision(element);
       else if (element.id === 'server-cabinet' && !writing) void refresh({ cabinet: element.value });
-      else return false;
+      else return schedule.change(element);
       return true;
     },
+    get scheduleVisible() { return schedule.visible; },
+    renderSchedule: () => schedule.renderToday(),
     renderEntry, openLocal, exitLocal, signOut, banner, openBatch, openBatchForm, stock, scan, action, submit,
     savePlace(name, place, error) {
       if (!session?.cabinet) return ui.toast('Для этого аккаунта недоступна личная аптечка');

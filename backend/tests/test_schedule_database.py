@@ -281,6 +281,15 @@ def test_backup_restores_history_and_its_guards(local, monkeypatch, tmp_path, lo
     archive = str(tmp_path / "synthetic.dump")
     run("pg_dump", api.owner.url, "-Fc", "-f", archive)
     copy = create_engine(target, poolclass=NullPool, hide_parameters=True)
+
+    def forget_versions():
+        # Another restore test leaves this table behind; pg_restore needs a truly empty database.
+        with copy.begin() as db:
+            if db.scalar(text("SELECT to_regclass('public.alembic_version')")):
+                assert not db.scalar(text("SELECT count(*) FROM public.alembic_version"))
+                db.execute(text("DROP TABLE public.alembic_version"))
+
+    forget_versions()
     try:
         run("pg_restore", target, "-d", target.database, "--exit-on-error", "--single-transaction", "--no-owner", archive)
         with api.owner.connect() as original, copy.connect() as restored:
@@ -296,8 +305,9 @@ def test_backup_restores_history_and_its_guards(local, monkeypatch, tmp_path, lo
         purge(copy)
         with copy.begin() as db:
             db.execute(text("DELETE FROM app.legacy_cutovers; DELETE FROM app.legacy_history; DELETE FROM app.legacy_imports"))
-        copy.dispose()
         _, alembic, _ = local_postgresql
         with monkeypatch.context() as env:
             env.setenv("TIMED_MIGRATION_DATABASE_URL", restore)
             command.downgrade(alembic, "base")
+        forget_versions()
+        copy.dispose()
