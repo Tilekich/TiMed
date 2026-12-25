@@ -1072,6 +1072,8 @@
   font-size: 10.5px;
   line-height: 1.45;
 }
+/* A confirmation wraps over several lines, so its frame has to be a block. */
+label.sheet__note:not([hidden]) { display: block; }
 .sheet__note strong { color: var(--ink); }
 .migration-report { overflow-wrap: anywhere; }
 

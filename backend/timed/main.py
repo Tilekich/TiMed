@@ -17,6 +17,7 @@ from timed.inventory.schedule_routes import router as schedule_router
 from timed.legacy_import import MAX_PARALLEL_SUBMISSIONS, router as legacy_import_router
 from timed.legacy_cutover import router as legacy_cutover_router
 from timed.legacy_schedule import router as legacy_schedule_router
+from timed.schema_contract import SchemaContract
 
 
 def create_app(
@@ -32,6 +33,7 @@ def create_app(
             database = Database(config)
             resources.callback(database.close)
             app.state.database = database
+            app.state.schema_contract = SchemaContract(config.tested_schema_contracts)
             app.state.schedule_mode = config.schedule_mode
             app.state.legacy_import_enabled = config.legacy_import_enabled
             app.state.legacy_cutover_origin = config.legacy_cutover_origin

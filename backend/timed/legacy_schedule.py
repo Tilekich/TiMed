@@ -12,7 +12,9 @@ from sqlalchemy import text
 from timed.inventory.changes import CommandFailure
 from timed.inventory.models import CalendarDate, ClockTime, Dose, Input, NewSlot, ZoneName
 from timed.inventory.routes import SCHEDULE_REFUSALS
-from timed.inventory.schedule import MAX_ACTIVE_SLOTS, add_plan, day_start, debits_by_hand, load_zone, today
+from timed.inventory.schedule import (
+    MAX_ACTIVE_SLOTS, OWN_SLOTS, add_plan, day_start, debits_by_hand, load_zone, today,
+)
 from timed.legacy_cutover import browser_matches, require_origin, require_record
 from timed.legacy_import import LegacyID, Plan, digest, encode, fail, legacy_id, scoped, submit
 
@@ -178,10 +180,16 @@ def progress(request, household_id, cabinet_id, data, identity):
     with scoped(request, household_id, cabinet_id, identity=identity) as (session, scope):
         imported = require_active(request, session, scope, data.plan)
         try:
-            since = day_start(load_zone(session, data.zone))
+            zone = load_zone(session, data.zone)
+            since = day_start(zone)
         except CommandFailure as error:
             raise fail(409, error.reason) from None
         debits = debits_by_hand(session, household_id, since)
+        taken = session.execute(text(f"""
+            SELECT p.item_id, p.dose, s.local_time FROM {OWN_SLOTS}
+              AND EXISTS (SELECT FROM app.occurrences o WHERE o.slot_id = s.id AND o.state = 'taken'
+                AND o.local_day = :day) ORDER BY s.local_time, s.id
+        """), {**scope, "day": today(zone)}).all()
         moved = set(session.scalars(text("SELECT slot_id FROM app.transferred_slots WHERE import_id = :id"),
                                     {"id": imported.id}))
     medicines = {legacy_id(imported.id, "item", row.id): row.id for row in data.plan.batches}
@@ -190,6 +198,9 @@ def progress(request, household_id, cabinet_id, data, identity):
         "transferred": [row.id for row in data.plan.reminders if legacy_id(imported.id, "slot", row.id) in moved],
         "debits": [{"id": str(row.id), "med_id": medicines[row.item_id], "quantity": format(row.quantity, "f"),
                     "occurred_at": row.occurred_at.isoformat()} for row in debits if row.item_id in medicines],
+        # Doses of today that a server plan of the same medicine already holds.
+        "taken_today": [{"med_id": medicines[row.item_id], "time": f"{row.local_time:%H:%M}",
+                         "quantity": format(row.dose, "f")} for row in taken if row.item_id in medicines],
     }
 
 

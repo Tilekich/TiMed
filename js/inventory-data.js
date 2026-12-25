@@ -231,6 +231,8 @@ export function createServerAdapter({
     },
     schedule: {
       plans: (profile, signal) => listOf(query(`${pathFor(profile)}/plans`, { status: 'active' }), signal),
+      debits: (profile, cabinet, slot, day, signal) =>
+        listOf(query(`${cabinetPath(profile, cabinet)}/manual-debits`, { slot_id: slot, local_day: day }), signal),
       intakes: (profile, from, to, signal) => listOf(query(`${pathFor(profile)}/intakes`, { from, to }), signal),
       events: (profile, id, signal) => listOf(`${pathFor(profile)}/intakes/${encodeURIComponent(id)}/events`, signal)
     },

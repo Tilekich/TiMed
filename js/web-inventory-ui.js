@@ -1,7 +1,7 @@
 import { createSessionGuard, stockAmount, ApiError } from './inventory-data.js';
 import { expiryLabel } from './expiry-label.js';
 import { escapeHtml as E } from './utils.js';
-import { createScheduleUI, loadSchedule, scheduleMessages } from './web-schedule-ui.js';
+import { createScheduleUI, loadSchedule, mergeSchedule, scheduleMessages } from './web-schedule-ui.js';
 
 const MODE_KEY = 'timed.web.mode.v1';
 const conflictMessages = {
@@ -20,6 +20,9 @@ const conflictMessages = {
   no_pending: 'Эта команда уже обработана в другой вкладке. Данные обновлены.'
 };
 
+// The form is still right in front of the user and one answer away from being accepted.
+const CORRECTABLE = ['manual_debits_changed', 'debit_not_countable', 'partial_count_unconfirmed', 'dose_marked_today', 'time_in_use'];
+
 export function createWebInventory({ api, store, ui, cutoverEnabled, fence }) {
   const guard = createSessionGuard();
   const channel = typeof BroadcastChannel === 'function' ? new BroadcastChannel('timed.web.session.v1') : null;
@@ -36,9 +39,23 @@ export function createWebInventory({ api, store, ui, cutoverEnabled, fence }) {
   let suspended = false;
   const reads = new WeakMap();
   const schedule = createScheduleUI({ api, ui, session: () => session, submitCommand, readInto,
-    reload: () => { const origin = session; void reload(origin).catch((error) => clearIfUnauthorized(error, origin)); } });
-  // A page left open past midnight must not keep offering yesterday's doses.
-  setInterval(() => { if (mode === 'server' && !writing) schedule.rollover(); }, 60000).unref?.();
+    async reload() {
+      const origin = session;
+      if (!origin) return false;
+      try {
+        return await reload(origin);
+      } catch (error) {
+        if (!clearIfUnauthorized(error, origin) && session === origin) {
+          origin.schedule = mergeSchedule(origin.schedule, { state: 'error' });
+          ui.render();
+        }
+        return false;
+      }
+    } });
+  // A page left open past midnight must not keep offering yesterday's doses. Open forms stay untouched.
+  const freshen = (options) => { if (mode === 'server' && session && !writing) void schedule.rollover(options); };
+  setInterval(freshen, 60000).unref?.();
+  globalThis.addEventListener?.('online', () => freshen({ now: true }));
 
   function modeHint(value) {
     try {
@@ -204,12 +221,12 @@ export function createWebInventory({ api, store, ui, cutoverEnabled, fence }) {
     if (!guard.owns(origin.signal) || session !== origin) return false;
     if (inventory) Object.assign(origin.user, inventory);
     origin.pending = pending;
-    origin.schedule = planned;
+    origin.schedule = mergeSchedule(origin.schedule, planned);
     ui.render();
     return true;
   }
 
-  async function submitCommand(fields, errorNode = null, resolveOnly = false) {
+  async function submitCommand(fields, errorNode = null, resolveOnly = false, refused = null) {
     if (!session || (fields && !session.cabinet) || writing) return;
     const origin = session;
     const browser = origin.cutover.state === 'active' ? fence.browser(destinationFor(origin.profile, origin.cabinet)) : undefined;
@@ -247,7 +264,11 @@ export function createWebInventory({ api, store, ui, cutoverEnabled, fence }) {
         const message = conflictMessages[error.reason] || (pending
           ? 'Результат команды не подтверждён. Проверьте связь и повторите ту же команду.'
           : error instanceof ApiError ? 'Сервер недоступен или отклонил операцию.' : 'Не удалось подготовить безопасный повтор команды.');
-        if (error.status === 409 || pending || error.reason === 'no_pending') {
+        if (error.status === 409 && !pending && errorNode?.isConnected && CORRECTABLE.includes(error.reason)) {
+          errorNode.textContent = message;
+          await reload(origin);
+          if (guard.owns(origin.signal)) await refused?.(error.reason);
+        } else if (error.status === 409 || pending || error.reason === 'no_pending') {
           commandNotice = message;
           ui.closeSheet();
           await reload(origin);
@@ -382,6 +403,7 @@ export function createWebInventory({ api, store, ui, cutoverEnabled, fence }) {
         </div>
       </div>
       ${total ? `<p class="form-hint">По всем партиям этой позиции: ${E(total.balance)} ${E(batch.unit)}</p>` : ''}
+      ${schedule.takenNote(batch.itemId) ? `<p class="sheet__note" role="status">${E(schedule.takenNote(batch.itemId))}</p>` : ''}
       <form id="server-stock-form" data-batch="${E(batch.id)}">
         <div class="field-row"><label class="field"><span class="field__label">Операция</span>
           <select name="operation"><option value="stock.credit">Начислить</option><option value="stock.debit">Списать</option></select></label>
@@ -661,6 +683,7 @@ export function createWebInventory({ api, store, ui, cutoverEnabled, fence }) {
     get scheduleVisible() { return schedule.visible; },
     get movedToServer() { return ['active', 'read_only'].includes(session?.cutover.state); },
     renderSchedule: () => schedule.renderToday(),
+    freshen,
     renderEntry, openLocal, exitLocal, signOut, banner, openBatch, openBatchForm, stock, scan, action, submit,
     savePlace(name, place, error) {
       if (!session?.cabinet) return ui.toast('Для этого аккаунта недоступна личная аптечка');

@@ -10,7 +10,7 @@ from uuid import UUID, uuid4
 import pytest
 from alembic import command
 from pydantic import SecretStr
-from sqlalchemy import create_engine, text
+from sqlalchemy import create_engine, make_url, text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.pool import NullPool
 
@@ -18,7 +18,9 @@ from test_inventory_api import inventory
 from test_legacy_import import api
 from test_legacy_schedule import Transfer, local
 from test_schedule import day, intake_id, plans, purge
-from timed.config import database_url
+from timed.config import Settings, database_url
+from timed.db import Database
+from timed.schema_contract import SchemaContract
 
 NEW_TABLES = ("transferred_slots", "prior_intakes", "intake_events")
 
@@ -298,6 +300,14 @@ def test_backup_restores_history_and_its_guards(local, monkeypatch, tmp_path, lo
                 query = text(f"SELECT to_jsonb(t) AS row FROM app.{table} t ORDER BY to_jsonb(t)::text")
                 rows = original.scalars(query).all()
                 assert rows and rows == restored.scalars(query).all(), table
+        # The server recognises the restored schema as the one it was tested with.
+        login = make_url(os.environ["TIMED_TEST_DATABASE_URL"]).set(database=target.database)
+        restored_app = Database(Settings(database_url=login.render_as_string(hide_password=False)))
+        try:
+            with restored_app.transaction() as session:
+                assert SchemaContract().holds(session, fresh=True)
+        finally:
+            restored_app.close()
         verify = str(Path(__file__).resolve().parents[2] / "database/verify_data.sql")
         run("psql", target, "-X", "-v", "ON_ERROR_STOP=1", "-f", verify)
         with copy.begin() as db:

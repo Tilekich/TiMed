@@ -2,6 +2,8 @@ name: Tests
 
 on:
   pull_request:
+  push:
+    branches: [development]
   workflow_dispatch:
 
 permissions:
