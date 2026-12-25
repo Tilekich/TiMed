@@ -1844,3 +1844,11 @@
 /* ============================================================
    Responsive
    ============================================================ */
+
+/* Server schedule and transfer of local reminders */
+.dose.is-missed { background: var(--amber-soft); border-color: rgba(169, 124, 51, .22); box-shadow: none; }
+.dose.is-missed .dose__flag { color: var(--amber); }
+.transfer-group { min-width: 0; margin: 12px 0; padding: 12px 14px; border: 1px solid var(--line); border-radius: var(--radius-sm); }
+.transfer-group legend { max-width: 100%; padding: 0 6px; font-weight: 700; overflow-wrap: anywhere; }
+.transfer-row { padding: 8px 0; }
+.transfer-row + .transfer-row { border-top: 1px solid var(--line); }

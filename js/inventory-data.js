@@ -58,6 +58,9 @@ export function stockAmount(value, positive = false) {
   return amount;
 }
 
+// The server refused without recording the command, so its earlier copy may still have an outcome.
+const UNRECORDED = ['legacy_cutover_required', 'schedule_unavailable', 'schedule_read_only'];
+
 const pathFor = (profile) => `/v1/households/${encodeURIComponent(profile.personal_household_id)}`;
 const cabinetPath = (profile, cabinet) => `${pathFor(profile)}/cabinets/${encodeURIComponent(cabinet)}`;
 const query = (path, params) => `${path}?${new URLSearchParams(params)}`;
@@ -108,7 +111,7 @@ export function createServerAdapter({
       if (response.ok && matched && result.status === 'applied') return result;
       if (matched && ['conflict', 'rejected'].includes(result.status) && typeof result.reason === 'string'
           && [404, 409, 422].includes(response.status)) {
-        throw new ApiError(response.status, result.reason, { uncertain: result.reason === 'legacy_cutover_required' });
+        throw new ApiError(response.status, result.reason, { uncertain: UNRECORDED.includes(result.reason) });
       }
       if (response.status === 422 && Array.isArray(result?.detail) && result.detail.length &&
           result.detail.every((issue) => issue?.loc?.[0] === 'body' && typeof issue.type === 'string')) {
@@ -135,6 +138,13 @@ export function createServerAdapter({
       if (after) cursors.add(after);
     } while (after);
     return rows;
+  }
+
+  async function listOf(path, signal) {
+    // The legacy flag keeps the reason of a refusal, such as a disabled schedule.
+    const page = await request(path, { signal, legacy: true });
+    if (!Array.isArray(page.items)) throw new ApiError(0, 'invalid_response');
+    return page;
   }
 
   async function verifyProfile(profile, signal) {
@@ -218,6 +228,16 @@ export function createServerAdapter({
       const path = `${cabinetPath(profile, cabinet)}/legacy-cutover`;
       if (!['status', 'review', 'activate'].includes(operation)) throw new Error('Unknown cutover operation');
       return request(operation === 'review' ? `${path}/review` : path, { body, signal, browser, legacy: true });
+    },
+    schedule: {
+      plans: (profile, signal) => listOf(query(`${pathFor(profile)}/plans`, { status: 'active' }), signal),
+      intakes: (profile, from, to, signal) => listOf(query(`${pathFor(profile)}/intakes`, { from, to }), signal),
+      events: (profile, id, signal) => listOf(`${pathFor(profile)}/intakes/${encodeURIComponent(id)}/events`, signal)
+    },
+    legacySchedule(profile, cabinet, operation, body, signal, browser) {
+      const path = `${cabinetPath(profile, cabinet)}/legacy-schedule`;
+      if (!['status', 'transfer', 'resolve'].includes(operation)) throw new Error('Unknown schedule transfer operation');
+      return request(operation === 'transfer' ? path : `${path}/${operation}`, { body, signal, browser, legacy: true });
     },
     search: (params, signal) => request(query('/v1/catalog/search', params), { signal }),
     product: (id, params, signal) => request(query(`/v1/catalog/products/${encodeURIComponent(id)}`, params), { signal }),

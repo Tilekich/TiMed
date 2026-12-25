@@ -1,5 +1,100 @@
 # TiMed - progress
 
+## 2026-12-25 - stage 6.1, fixes after the independent review
+
+- The first independent review of [PR #13](https://github.com/Tilekich/TiMed/pull/13)
+  asked for changes. Every reproduced defect first got a regression test that fails on
+  `9270a82`: 18/18 backend cases and 19 Web cases failed there and pass now.
+- Migration `0009` (not applied to any real database, so edited in place): the history
+  records exactly the command bound to the transaction (`sync.bind_command`) and a
+  deferred check requires it to be applied and to match the ledger; indexes for account
+  erasure; the upgrade stops while commands are unfinished.
+- `TIMED_SCHEDULE_MODE=off|read_only|on` replaces the Boolean switch. Results of earlier
+  commands and transfers stay available in every mode.
+- Transfer: every dose of the first day needs an explicit answer, today's manual
+  decreases are shown and must be explained, and the server refuses if one was missed.
+  An unanswered transfer is settled through `/legacy-schedule/resolve` before another
+  choice is sent, also after a page reload.
+- Plans: a plan or time ends no earlier than its last mark, including transferred ones.
+  A new time does not ask again today for a dose already taken, unless an additional
+  dose is confirmed. A dose change keeps zone, visibility and reminder leads.
+- History: newest events first with pages; undone marks outside a shortened plan stay
+  reachable. A page left open past midnight reloads before marking.
+- `database/verify_data.sql` checks a filled database without writing. `verify.sql` keeps
+  all its checks, refuses a filled database, and now proves that an unbalanced intake is
+  refused because of the ledger.
+- New `.github/workflows/tests.yml` runs Web tests, both builds and the backend suite on
+  PostgreSQL 17 for pull requests. Its first run failed before the backend tests: the
+  design schema creates roles that the job had already created. The schema is now
+  checked first.
+- Checks on disposable PostgreSQL 17: backend 126 passed in four groups, plus Keycloak
+  26.8.4 1/1 and the catalog speed test; `verify.sql` on the bare schema and on `0009`;
+  `0008 → 0009 → 0008` gives the same schema; backup, restore and `verify_data.sql` on
+  the restored copy. Web 113/113, both builds, viewport audit without errors.
+- The negative and concurrent scenarios of the review were repeated and passed. Erasing
+  an account with 10,950 doses beside 300,000 foreign events took 1.8 s; the review had
+  to cancel it after 45 s. With 300,000 foreign ledger rows it took 3.9 s.
+- Edge with the real API and a synthetic identity provider: 35 checks of the transfer
+  day, 46 of the whole schedule, 30 of the rollback through `read_only`, `off` and the
+  server from `6a75cea`. An imported 10 decreased by hand to 9 stays 9 after the transfer.
+- Not verified: physical phones, a real screen reader, PostgreSQL TLS. Midnight is
+  covered by a unit test with a simulated clock only.
+- Next: a second independent review. No merge, and no work on 6.2, without approval.
+
+## 2026-12-25 - stage 6.1, server schedule, review pending
+
+- Branch `feature/schedule` from `development@6a75ceac01eb8f8edbbf1fb0b99e44e18e287c2b`.
+  Stage 6.1 was approved after an independent review of the plan. No merge,
+  no changes to `main` or production; stage 6.2 has not started.
+- Migration `0009_schedule`: days for each time, `intake_events`,
+  `transferred_slots`, `prior_intakes`, one active debit per dose instead of
+  one debit ever. `check_intake`, `apply_delta`, `guard_batch` and
+  `erase_account` are unchanged. A downgrade is refused once a plan exists.
+- Checks on disposable PostgreSQL 17: the 84 earlier backend tests passed on
+  `0009` without changes; the unmodified `verify.sql` passed (`ROLLBACK`);
+  `0009 → 0008 → 0009 → base → 0009` passed. Web 86/86 and the default build passed.
+- `backend/timed/inventory/schedule.py` and `schedule_routes.py`: plan, time and
+  intake commands through the existing command protocol, plus `GET /plans`,
+  `GET /intakes` and `GET /intakes/{id}/events`. `changes.py` holds the version
+  and ledger helpers moved out of `commands.py`. `TIMED_SCHEDULE_ENABLED` is off
+  by default; `resolve_only` works regardless. `tests/test_schedule.py`: 11/11.
+- A take does not carry a batch version: the dose is fixed by the plan and the
+  batch is checked under the lock. The version of the intake itself is required.
+- `backend/timed/legacy_schedule.py`: transfer of local reminders after the 5.4
+  cutover. Marks before the transfer are stored as `imported` or `declared` and
+  never create stock movements; each reminder moves once. The user chooses all
+  history or only the transition day.
+- `tests/test_schedule_database.py` 8/8 and `tests/test_legacy_schedule.py` 5/5:
+  direct concurrent debits, foreign keys, version growth, account erasure,
+  refused downgrade, backup and restore, forged input, midnight replay, and the
+  cutover barrier for every new command. The backup test depended on running
+  before the staging restore test, which shares its database; it now removes the
+  empty version table itself.
+- Web: `web-schedule-ui.js` (today, dose, plans, history), `schedule-transfer.js`
+  (grouping and counting of local reminders), the transfer step in
+  `migration-preview-ui.js`. The screens appear only when the server schedule is
+  on; otherwise the previous placeholder stays. A schedule failure does not hide
+  the cabinet. Local keys are only read. Web 95/95.
+- Edge headless with the real API, a synthetic identity provider and disposable
+  PostgreSQL: import, cutover, transfer with a lost answer, take, undo, miss, a
+  stale form, a lost answer with a page reload, plan create/change/share/end, history
+  before the plan, a second account, keyboard, widths 320-1440. It found one bug
+  that unit tests missed: a field named `item` is shadowed by
+  `form.elements.item`, so no plan could be created. Fixed.
+- Rollback with real rows in all six schedule tables: flag off, then the server from
+  `6a75cea` on `0009`, then the new server again. Stock reads, credits, debits and
+  the import receipt worked at each level and no schedule row changed. Schedule
+  functions were unavailable (409/404, old server 404/422). After the return the old
+  command replayed without a second debit and undo worked. So data survives, but
+  users who switched have no schedule while the old version runs.
+- Final checks: backend 108 passed in three groups plus Keycloak 26.8.4 1/1 on `0009`;
+  catalog speed test passed separately; `verify.sql` and the migration cycle passed;
+  Web 95/95; both Vite builds; viewport audit 36 rows without errors.
+- Not verified: physical phones, a real screen reader, PostgreSQL TLS.
+- Docs: new `docs/SCHEDULE_API.md`; roadmap split into 6.1-6.5; HANDOFF and related
+  documents updated. Last code commit: `b54815a`.
+- Next: independent review of the Draft PR. Do not start 6.2 or merge without approval.
+
 ## 2026-12-25 - repository security hardening, review pending
 
 - Prepared from `development@3a9873fc71e59ef2110f15c05d21ab216dee3364`.

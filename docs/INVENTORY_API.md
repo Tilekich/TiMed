@@ -43,6 +43,8 @@
 | `stock.credit` | UUID партии; `base_version`, положительное `quantity`. Добавляет движение `purchase`. |
 | `stock.debit` | UUID партии; `base_version`, положительное `quantity`. Добавляет отрицательное движение `adjust` для ручного списания. |
 
+Команды `plan.*`, `slot.*` и `intake.*` описаны в [API расписания](SCHEDULE_API.md).
+
 В `batch` обязателен `place_id`; необязательны `lot`, `local_barcode`,
 `acquired_on` (`YYYY-MM-DD`), `expiry`, `catalog` и `opening_quantity`.
 Положительное начальное количество создаёт движение `opening`; при нуле

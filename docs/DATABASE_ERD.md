@@ -132,7 +132,10 @@ erDiagram
     }
     plans ||--o{ slots : times
     slots ||--o{ occurrences : scheduled
-    occurrences o|..o| movements : debit
+    occurrences o|..o{ movements : debits
+    occurrences ||--o{ intake_events : history
+    slots ||--o| transferred_slots : origin
+    transferred_slots ||--o{ prior_intakes : counted_before
     batches ||--o{ movements : ledger
     movements o|..o| movements : reverses
     households ||--o{ receipts : imports

@@ -1,7 +1,8 @@
 'use strict';
 import { freshState, normalizeUser } from './storage.js';
 import { createLocalAdapter, createServerAdapter } from './inventory-data.js';
-import { createWebInventory, expiryLabel } from './web-inventory-ui.js';
+import { createWebInventory } from './web-inventory-ui.js';
+import { expiryLabel } from './expiry-label.js';
 import { createMigrationPreview, migrationEntry } from './migration-preview-ui.js';
 import { createLegacyFence } from './legacy-cutover.js';
 import { monthEnd, escapeHtml, uid, pad, dateKey, addDays, daysLeft,
@@ -85,12 +86,14 @@ const web = webEnabled ? createWebInventory({
   cutoverEnabled, fence: legacyFence
 }) : null;
 const migration = createMigrationPreview({
-  store: localStore, openSheet, sheetHead,
+  store: localStore, tabStore, openSheet, sheetHead,
   target: () => web?.migrationTarget(),
   readTarget: (destination, signal) => web.readMigrationTarget(destination, signal),
   importTarget: (destination, signal, operation, body) => web.legacyImport(destination, signal, operation, body),
   cutoverTarget: (destination, signal, operation, body) => web.legacyCutover(destination, signal, operation, body),
   prepareCutover: (destination, signal) => web.prepareCutover(destination, signal),
+  scheduleTarget: (destination, signal, operation, body) => web.legacySchedule(destination, signal, operation, body),
+  scheduleMoved: () => web.refreshSchedule(),
   cutoverComplete: () => web.refreshCutover(),
   fence: legacyFence
 });
@@ -683,10 +686,15 @@ function renderMore(user) {
 }
 
 function renderServerToday() {
+  if (web.scheduleVisible) return web.renderSchedule();
+  // After the switch the local schedule is closed too, so nothing here may point to it.
+  const [title, text] = web.movedToServer
+    ? ['Расписание временно выключено', 'Планы и история приёмов сохранены на сервере. Запасы работают как обычно.']
+    : ['Расписание работает локально', 'Расписание и чеки доступны отдельно в гостевом режиме. Они не изменяют серверные остатки.'];
   return `<header class="page-head"><p class="page-head__eyebrow">TiMed</p><h1>Сегодня</h1>
     <p class="page-head__sub">Серверная аптечка</p></header>
-    <div class="empty in"><span class="empty__leaf">${ICON('calendar')}</span><h3>Расписание работает локально</h3>
-      <p>Расписание и чеки доступны отдельно в гостевом режиме. Они не изменяют серверные остатки.</p>
+    <div class="empty in"><span class="empty__leaf">${ICON('calendar')}</span><h3>${title}</h3>
+      <p>${text}</p>
       <button class="btn btn--primary" type="button" data-action="go-kit">Открыть аптечку</button>
     </div>`;
 }
@@ -712,7 +720,7 @@ function renderServerProfile(user) {
         <span class="menu-item__icon">${ICON('logout')}</span>
         <span class="menu-item__body"><b>Выйти / сменить аккаунт</b><small>Завершить защищённую сессию</small></span>
         ${ICON('chevron-right')}</button></div>
-    <p class="profile-footer">Чеки и расписание остаются в гостевом режиме.</p>`;
+    <p class="profile-footer">${web?.scheduleVisible || web?.movedToServer ? 'Чеки остаются' : 'Чеки и расписание остаются'} в гостевом режиме.</p>`;
 }
 
 /* ============================================================
@@ -2240,7 +2248,7 @@ window.addEventListener('storage', (event) => migration.storageChanged(event));
 function handleAction(action, element) {
   const data = element.dataset;
   if (migration.action(action)) return;
-  if (web?.action(action, data)) return;
+  if (web?.action(action, data, element)) return;
   switch (action) {
     case 'tab':
       setTab(data.tab);

@@ -1,6 +1,12 @@
 -- Synthetic checks only. Run after schema.sql in an isolated, empty test DB as
 -- test administrator with CREATEROLE. All fixtures and grants are rolled back.
+-- A filled database is checked by the read-only verify_data.sql instead.
 BEGIN;
+DO $$ BEGIN
+  IF EXISTS(SELECT FROM app.accounts) OR EXISTS(SELECT FROM app.households) THEN
+    RAISE EXCEPTION 'verify.sql needs an empty database; use verify_data.sql for a filled one';
+  END IF;
+END $$;
 SET LOCAL plpgsql.check_asserts = on;
 DO $test$
 DECLARE
@@ -142,6 +148,8 @@ BEGIN
     VALUES(h,r,1,'unidentified') RETURNING id INTO pos;
   INSERT INTO sync.commands(id,household_id,actor_id,request_hash,status)
     VALUES(cmd,h,a,repeat('e',64),'pending');
+  -- From migration 0009 on, the intake history names the command bound to the transaction.
+  PERFORM set_config('timed.command',concat(pg_current_xact_id(),':',cmd),true);
   INSERT INTO app.movements(household_id,batch_id,command_id,line_no,kind,delta)
     VALUES(h,b,cmd,1,'opening',3);
   INSERT INTO app.movements(household_id,batch_id,command_id,line_no,kind,delta)
@@ -208,9 +216,13 @@ BEGIN
   UPDATE sync.commands SET status='applied' WHERE id=cmd;
   SET CONSTRAINTS ALL IMMEDIATE;
   BEGIN
+    -- A live command leaves the ledger as the only possible reason for the refusal.
+    INSERT INTO sync.commands(id,household_id,actor_id,request_hash,status)
+      VALUES(debit,h,a,repeat('d',64),'pending');
+    PERFORM set_config('timed.command',concat(pg_current_xact_id(),':',debit),true);
     UPDATE app.occurrences SET state='missed' WHERE id=occ;
     RAISE EXCEPTION 'unbalanced intake accepted';
-  EXCEPTION WHEN check_violation THEN NULL; END;
+  EXCEPTION WHEN check_violation THEN ASSERT SQLERRM='intake and ledger disagree', SQLERRM; END;
   BEGIN
     UPDATE sync.commands SET status='pending' WHERE id=cmd;
     RAISE EXCEPTION 'reopened terminal command';

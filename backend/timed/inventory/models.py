@@ -1,5 +1,5 @@
 from calendar import monthrange
-from datetime import UTC, date
+from datetime import UTC, date, datetime
 from decimal import Decimal
 from typing import Annotated, Generic, Literal, TypeVar
 from uuid import UUID
@@ -41,9 +41,16 @@ def iso_date(value: object) -> date:
     return parsed
 
 
+def utc_instant(value: datetime) -> datetime:
+    try:
+        return value.astimezone(UTC)
+    except OverflowError:
+        raise ValueError("Timestamp outside the UTC calendar") from None
+
+
 Quantity = Annotated[str, StringConstraints(strict=True, pattern=r"^(0|[1-9][0-9]{0,14})(\.[0-9]{1,6})?$"),
                      AfterValidator(canonical_quantity)]
-UTCInstant = Annotated[AwareDatetime, AfterValidator(lambda value: value.astimezone(UTC))]
+UTCInstant = Annotated[AwareDatetime, AfterValidator(utc_instant)]
 
 
 class Input(BaseModel):
@@ -151,8 +158,113 @@ class ChangeStock(CommandBase):
     quantity: Annotated[Quantity, AfterValidator(positive)]
 
 
+CalendarDate = Annotated[date, BeforeValidator(iso_date)]
+ClockTime = Annotated[str, StringConstraints(strict=True, pattern=r"^([01][0-9]|2[0-3]):[0-5][0-9]$")]
+ZoneName = Annotated[str, StringConstraints(strict=True, pattern=r"^[A-Za-z][A-Za-z0-9_+/-]{0,63}$")]
+Dose = Annotated[Quantity, AfterValidator(positive)]
+ReminderLead = Annotated[int, Field(strict=True, ge=0, le=1440)]
+Visibility = Literal["private", "family"]
+
+
+class ScheduleCommand(CommandBase):
+    """Commands that need TIMED_SCHEDULE_MODE=on."""
+
+
+# States that a dose starting today is meant in addition to one already taken today.
+AdditionalDose = Annotated[bool, Field(strict=True)]
+
+
+class NewSlot(Input):
+    id: UUID
+    local_time: ClockTime
+    remind_before_min: ReminderLead | None = None
+
+
+class ReplacedPlan(Input):
+    plan_id: UUID
+    base_version: Version
+
+
+class CreatePlan(ScheduleCommand):
+    kind: Literal["plan.create"]
+    item_id: UUID
+    dose: Dose
+    starts_on: CalendarDate
+    ends_on: CalendarDate | None = None
+    zone: ZoneName
+    visibility: Visibility = "private"
+    slots: list[NewSlot] = Field(min_length=1, max_length=50)
+    replaces: ReplacedPlan | None = None
+    additional_dose: AdditionalDose = False
+
+    @model_validator(mode="after")
+    def validate_plan(self):
+        if self.ends_on is not None and self.ends_on < self.starts_on:
+            raise ValueError("The last day precedes the first")
+        if any(len({getattr(slot, key) for slot in self.slots}) != len(self.slots) for key in ("id", "local_time")):
+            raise ValueError("Repeated time")
+        return self
+
+
+class EndPlan(ScheduleCommand):
+    kind: Literal["plan.end"]
+    base_version: Version
+    last_day: CalendarDate
+
+
+class SharePlan(ScheduleCommand):
+    kind: Literal["plan.share"]
+    base_version: Version
+    visibility: Visibility
+
+
+class AddSlot(ScheduleCommand):
+    kind: Literal["slot.add"]
+    plan_id: UUID
+    local_time: ClockTime
+    starts_on: CalendarDate
+    remind_before_min: ReminderLead | None = None
+    additional_dose: AdditionalDose = False
+
+
+class EndSlot(ScheduleCommand):
+    kind: Literal["slot.end"]
+    base_version: Version
+    last_day: CalendarDate
+
+
+class RemindSlot(ScheduleCommand):
+    kind: Literal["slot.remind"]
+    base_version: Version
+    remind_before_min: ReminderLead | None
+
+
+class MarkIntake(ScheduleCommand):
+    slot_id: UUID
+    local_day: CalendarDate
+    # Zero states that the client has seen no mark for this dose yet.
+    base_version: Annotated[int, Field(strict=True, ge=0, le=2**63 - 1)]
+
+
+class TakeIntake(MarkIntake):
+    kind: Literal["intake.take"]
+    batch_id: UUID
+    taken_at: UTCInstant | None = None
+    confirm_expired: Annotated[bool, Field(strict=True)] = False
+
+
+class MissIntake(MarkIntake):
+    kind: Literal["intake.miss"]
+
+
+class UndoIntake(ScheduleCommand):
+    kind: Literal["intake.undo"]
+    base_version: Version
+
+
 InventoryCommand = Annotated[
-    CreatePlace | RenamePlace | DeletePlace | CreateItem | AddBatch | UpdateBatch | ChangeStock,
+    CreatePlace | RenamePlace | DeletePlace | CreateItem | AddBatch | UpdateBatch | ChangeStock
+    | CreatePlan | EndPlan | SharePlan | AddSlot | EndSlot | RemindSlot | TakeIntake | MissIntake | UndoIntake,
     Field(discriminator="kind"),
 ]
 
