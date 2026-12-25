@@ -24,10 +24,10 @@ def expect(session: Session, entity_id: UUID, version: int, current: int) -> Non
 
 
 def add_movement(session: Session, scope: dict, batch_id: UUID, kind: str, delta: Decimal, *,
-                 occurrence_id: UUID | None = None, reverses: UUID | None = None) -> None:
+                 occurrence_id: UUID | None = None, reverses: UUID | None = None, line: int = 1) -> None:
     session.execute(text("""
         INSERT INTO app.movements (household_id, batch_id, command_id, line_no, kind, delta, occurred_at,
                                    occurrence_id, reverses)
-        VALUES (:household, :batch, :command, 1, :kind, :delta, statement_timestamp(), :occurrence, :reverses)
+        VALUES (:household, :batch, :command, :line, :kind, :delta, statement_timestamp(), :occurrence, :reverses)
     """), {**scope, "batch": batch_id, "kind": kind, "delta": delta,
-           "occurrence": occurrence_id, "reverses": reverses})
+           "occurrence": occurrence_id, "reverses": reverses, "line": line})

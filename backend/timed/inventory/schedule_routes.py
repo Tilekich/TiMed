@@ -10,9 +10,12 @@ from fastapi import APIRouter, HTTPException, Query, Request, Response
 from pydantic import BaseModel, BeforeValidator
 from sqlalchemy import text
 
+from timed.inventory.commands import require_cabinet
 from timed.inventory.models import UTCInstant, Visibility, iso_date
 from timed.inventory.routes import _NO_STORE, _not_found, _transaction
-from timed.inventory.schedule import FIRST_DAY, LAST_DAY, day_start, debits_by_hand, due_at, intake_id, today
+from timed.inventory.schedule import (
+    FIRST_DAY, LAST_DAY, OWN_SLOTS, START_WINDOW, day_start, debits_by_hand, due_at, intake_id, open_debits, today,
+)
 
 router = APIRouter(prefix="/v1/households/{household_id}", tags=["schedule"])
 MAX_DAYS = 31
@@ -26,6 +29,8 @@ class Slot(BaseModel):
     remind_before_min: int | None
     starts_on: date
     ends_on: date | None
+    # Set only for a time with a first day of its own: such a time was added to the plan later.
+    added_on: date | None
     # The earliest day it may end on without losing history; null means that nothing was ever marked.
     earliest_end: date | None
     version: int
@@ -73,6 +78,8 @@ class Intake(BaseModel):
     origin: Literal["server", "imported", "declared"] | None
     marked_at: UTCInstant | None
     batch_id: UUID | None
+    # How much of an earlier decrease made by hand this dose has replaced; shown only to its owner.
+    replaced_debit: Decimal | None
     version: int
     # False for a day the plan no longer covers: only its history remains.
     in_plan: bool
@@ -82,6 +89,21 @@ class Intake(BaseModel):
 
 class Intakes(BaseModel):
     items: list[Intake]
+
+
+class ManualDebit(BaseModel):
+    id: UUID
+    batch_id: UUID
+    display_name: str
+    unit: str
+    quantity: Decimal
+    occurred_at: UTCInstant
+    # Whether the user may say that this decrease was the dose itself.
+    countable: bool
+
+
+class ManualDebits(BaseModel):
+    items: list[ManualDebit]
 
 
 class IntakeEvent(BaseModel):
@@ -110,7 +132,7 @@ def _slots(session, household_id: UUID):
                p.starts_on, p.ends_on, p.version AS plan_version, p.for_account = app.actor() AS own,
                p.for_account = app.actor() AND app.allowed(p.household_id, true) AS editable,
                s.id AS slot_id, s.local_time, s.remind_before_min, s.version,
-               {FIRST_DAY} AS first_day, {LAST_DAY} AS last_day,
+               {FIRST_DAY} AS first_day, {LAST_DAY} AS last_day, s.starts_on AS added_on,
                greatest((SELECT max(o.local_day) FROM app.occurrences o WHERE o.slot_id = s.id),
                         (SELECT max(x.local_day) FROM app.prior_intakes x WHERE x.slot_id = s.id)) AS latest_mark
         FROM app.plans p JOIN app.items i ON i.household_id = p.household_id AND i.id = p.item_id
@@ -150,7 +172,7 @@ def plans(request: Request, response: Response, household_id: UUID,
                 plan.earliest_end = max(earliest, plan.earliest_end or earliest)
             plan.slots.append(Slot(id=row.slot_id, local_time=f"{row.local_time:%H:%M}",
                                    remind_before_min=row.remind_before_min, starts_on=row.first_day,
-                                   ends_on=row.last_day, earliest_end=earliest, version=row.version))
+                                   ends_on=row.last_day, added_on=row.added_on, earliest_end=earliest, version=row.version))
     response.headers.update(_NO_STORE)
     return Plans(mode=request.app.state.schedule_mode, items=list(result.values()))
 
@@ -165,7 +187,9 @@ def intakes(request: Request, response: Response, household_id: UUID,
     with _transaction(request, household_id) as session:
         slots = {row.slot_id: row for row in _slots(session, household_id) if row.slot_id is not None}
         marks = {(row.slot_id, row.local_day): row for row in session.execute(text("""
-            SELECT o.slot_id, o.local_day, o.due_at, o.state, o.marked_at, o.version, m.batch_id
+            SELECT o.slot_id, o.local_day, o.due_at, o.state, o.marked_at, o.version, m.batch_id,
+                (SELECT nullif(sum(x.delta), 0) FROM app.movements x WHERE x.household_id = m.household_id
+                   AND x.command_id = m.command_id AND x.id <> m.id) AS replaced_debit
             FROM app.occurrences o LEFT JOIN app.movements m ON m.household_id = o.household_id
               AND m.occurrence_id = o.id AND m.kind = 'take'
               AND NOT EXISTS (SELECT FROM app.movements r WHERE r.reverses = m.id)
@@ -195,12 +219,33 @@ def intakes(request: Request, response: Response, household_id: UUID,
             state="counted_before" if before else mark.state if marked else "unmarked",
             origin=before.origin if before else "server" if marked else None,
             marked_at=before.marked_at if before else mark.marked_at if mark else None,
-            batch_id=mark.batch_id if mark else None, version=mark.version if mark else 0,
+            batch_id=mark.batch_id if mark else None, replaced_debit=mark.replaced_debit if mark else None,
+            version=mark.version if mark else 0,
             in_plan=in_plan, own=slot.own, editable=writable and slot.editable and in_plan and before is None,
         ))
     result.sort(key=lambda row: (row.local_day, row.local_time, row.display_name, row.id))
     response.headers.update(_NO_STORE)
     return Intakes(items=result)
+
+
+@router.get("/cabinets/{cabinet_id}/manual-debits")
+def manual_debits(request: Request, response: Response, household_id: UUID, cabinet_id: UUID, slot_id: UUID,
+                  local_day: Day) -> ManualDebits:
+    """What has to be explained before this dose can be marked as taken."""
+    require_schedule(request)
+    with _transaction(request, household_id) as session:
+        scope = {"household": household_id, "cabinet": cabinet_id, "slot": slot_id}
+        require_cabinet(session, household_id, cabinet_id)
+        slot = session.execute(text(f"""
+            SELECT p.item_id, p.zone, s.local_time FROM {OWN_SLOTS} AND s.id = :slot
+        """), scope).one_or_none()
+        if slot is None:
+            raise _not_found()
+        if abs(local_day - today(ZoneInfo(slot.zone))) > START_WINDOW:
+            raise HTTPException(422, "Request a day within a year", headers=_NO_STORE)
+        rows = open_debits(session, scope, slot, local_day)
+    response.headers.update(_NO_STORE)
+    return ManualDebits(items=[ManualDebit.model_validate(row, from_attributes=True) for row in rows])
 
 
 @router.get("/intakes/{occurrence_id}/events")
