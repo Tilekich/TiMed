@@ -43,6 +43,8 @@ EARLY_DEBIT = timedelta(hours=6)
 # greatest/least ignore NULL: a time without its own dates follows its plan.
 FIRST_DAY = "greatest(p.starts_on, s.starts_on)"
 LAST_DAY = "least(p.ends_on, s.ends_on)"
+# The locale of the database may leave Cyrillic letters as they are, so the comparison names its own rules.
+MEDICINE_NAME = "lower(regexp_replace(btrim(i.display_name COLLATE pg_c_utf8), '\\s+', ' ', 'g'))"
 OWN_SLOTS = """
     app.slots s JOIN app.plans p ON p.household_id = s.household_id AND p.id = s.plan_id
     WHERE p.household_id = :household AND p.for_account = app.actor()
@@ -83,9 +85,9 @@ def open_debits(session: Session, scope: dict, slot, local_day: date):
     """
     zone = ZoneInfo(slot.zone)
     since = min(due_at(local_day, time(), zone), due_at(local_day, slot.local_time, zone) - EARLY_DEBIT)
-    return session.execute(text("""
+    return session.execute(text(f"""
         WITH medicine AS (
-            SELECT i.id, u.dimension, lower(regexp_replace(btrim(i.display_name), '\\s+', ' ', 'g')) AS name
+            SELECT i.id, u.dimension, {MEDICINE_NAME} AS name
             FROM app.items i JOIN catalog.units u ON u.code = i.unit
             WHERE i.household_id = :household AND i.id = :item
         )
@@ -99,7 +101,7 @@ def open_debits(session: Session, scope: dict, slot, local_day: date):
         JOIN catalog.units u ON u.code = i.unit AND u.dimension = x.dimension
         JOIN app.batches b ON b.household_id = i.household_id AND b.item_id = i.id
         JOIN app.movements m ON m.household_id = b.household_id AND m.batch_id = b.id
-        WHERE (i.id = x.id OR lower(regexp_replace(btrim(i.display_name), '\\s+', ' ', 'g')) = x.name)
+        WHERE (i.id = x.id OR {MEDICINE_NAME} = x.name)
           AND m.kind = 'adjust' AND m.delta < 0 AND m.occurred_at >= :since
           AND NOT EXISTS (SELECT FROM app.movements r WHERE r.reverses = m.id)
         ORDER BY m.occurred_at, m.id
@@ -119,6 +121,19 @@ def _counted_debits(session: Session, scope: dict, slot, command: TakeIntake, ve
     if chosen and sum(row.quantity for row in chosen) != slot.dose and not command.confirm_partial:
         raise CommandFailure("partial_count_unconfirmed", version)
     return chosen
+
+
+def split_debits(debits: list, dose: Decimal) -> list[tuple[datetime, Decimal, Decimal]]:
+    """When each decrease was made, how much of it is the dose and how much stays a decrease made by hand.
+
+    The earliest ones are used first, so withdrawing the mark can restore every part at its own time.
+    """
+    parts = []
+    for row in sorted(debits, key=lambda row: (row.occurred_at, row.id)):
+        used = min(row.quantity, dose)
+        dose -= used
+        parts.append((row.occurred_at, used, row.quantity - used))
+    return parts
 
 
 def due_at(local_day: date, local_time: time, zone: ZoneInfo) -> datetime:
@@ -154,7 +169,7 @@ def _own_plan(session: Session, scope: dict, plan_id: UUID):
 
 def _own_slot(session: Session, scope: dict, slot_id: UUID):
     row = session.execute(text(f"""
-        SELECT s.id, s.version, s.local_time, s.ends_on, p.item_id, p.dose, p.unit, p.zone,
+        SELECT s.id, s.version, s.plan_id, s.local_time, s.ends_on, p.item_id, p.dose, p.unit, p.zone,
                {FIRST_DAY} AS first_day, {LAST_DAY} AS last_day
         FROM {OWN_SLOTS} AND s.id = :slot
         FOR UPDATE OF s
@@ -162,6 +177,14 @@ def _own_slot(session: Session, scope: dict, slot_id: UUID):
     if row is None:
         raise CommandFailure("not_found")
     return row
+
+
+def _times_changed(session: Session, scope: dict, plan) -> None:
+    """A new dose is written with the times its client has read, so a change to any of them outdates the plan."""
+    set_expected(session, plan.id, plan.version)
+    session.execute(text("""
+        UPDATE app.plans SET ends_on = ends_on WHERE household_id = :household AND id = :plan
+    """), {**scope, "plan": plan.id})
 
 
 def _add_slot(session: Session, scope: dict, plan_id: UUID, item_id: UUID, slot: NewSlot, first: date,
@@ -309,6 +332,7 @@ def _create_slot(session: Session, scope: dict, command: AddSlot) -> None:
     slot = NewSlot(id=command.entity_id, local_time=command.local_time, remind_before_min=command.remind_before_min,
                    starts_on=command.starts_on.isoformat())
     _add_slot(session, scope, plan.id, plan.item_id, slot, command.starts_on, plan.ends_on)
+    _times_changed(session, scope, plan)
     _check_limit(session, scope)
 
 
@@ -321,6 +345,7 @@ def _end_slot(session: Session, scope: dict, command: EndSlot) -> None:
     never_started = command.last_day < slot.first_day
     if _marks(session, scope, "id", slot.id, None if never_started else command.last_day):
         raise CommandFailure("plan_has_marks", slot.version)
+    _times_changed(session, scope, _own_plan(session, scope, slot.plan_id))
     if never_started:
         _remove_slot(session, scope, slot.id, slot.version)
         return
@@ -395,9 +420,8 @@ def _mark(session: Session, scope: dict, command: MarkIntake) -> None:
         """), params)
     if batch is not None:
         entries = [("reversal", row.quantity, {"reverses": row.id}) for row in counted]
-        if credit > slot.dose:
-            # What was decreased beyond the dose remains a decrease made by hand.
-            entries.append(("adjust", slot.dose - credit, {}))
+        # What was decreased beyond the dose remains a decrease made by hand, at the time it was made.
+        entries += [("adjust", -rest, {"occurred_at": at}) for at, _, rest in split_debits(counted, slot.dose) if rest]
         entries.append(("take", -slot.dose, {"occurrence_id": command.entity_id}))
         # Each entry raises the batch version by one.
         for line, (kind, delta, links) in enumerate(entries, 1):
@@ -421,9 +445,7 @@ def _undo(session: Session, scope: dict, command: UndoIntake) -> None:
     take = batch = None
     if row.state == "taken":
         take = session.execute(text("""
-            SELECT m.id, m.batch_id, m.delta,
-                   (SELECT coalesce(sum(o.delta), 0) FROM app.movements o
-                    WHERE o.household_id = m.household_id AND o.command_id = m.command_id AND o.id <> m.id) AS replaced
+            SELECT m.id, m.batch_id, m.delta, m.command_id
             FROM app.movements m
             WHERE m.household_id = :household AND m.occurrence_id = :entity AND m.kind = 'take'
               AND NOT EXISTS (SELECT FROM app.movements r WHERE r.reverses = m.id)
@@ -444,11 +466,20 @@ def _undo(session: Session, scope: dict, command: UndoIntake) -> None:
     if take is not None:
         set_expected(session, take.batch_id, batch.version)
         add_movement(session, scope, take.batch_id, "reversal", -take.delta, reverses=take.id)
-        if take.replaced and not command.medicine_returned:
-            # The stock had already been decreased before the dose was marked: withdrawing the mark
-            # does not put the medicine back, so the earlier decrease applies again.
-            set_expected(session, take.batch_id, batch.version + 1)
-            add_movement(session, scope, take.batch_id, "adjust", -take.replaced, line=2)
+        if command.medicine_returned:
+            return
+        # The stock had already been decreased before the dose was marked: withdrawing the mark does not put
+        # the medicine back, so every earlier decrease applies again. It keeps its time: a new one would make
+        # the next dose ask about a decrease that never happened.
+        counted = session.execute(text("""
+            SELECT d.id, d.occurred_at, -d.delta AS quantity
+            FROM app.movements r JOIN app.movements d ON d.household_id = r.household_id AND d.id = r.reverses
+            WHERE r.household_id = :household AND r.command_id = :taken
+        """), {**scope, "taken": take.command_id}).all()
+        restored = [(at, used) for at, used, _ in split_debits(counted, -take.delta) if used]
+        for line, (at, quantity) in enumerate(restored, 2):
+            set_expected(session, take.batch_id, batch.version + line - 1)
+            add_movement(session, scope, take.batch_id, "adjust", -quantity, line=line, occurred_at=at)
 
 
 def apply(session: Session, scope: dict, command: ScheduleCommand) -> None:
@@ -471,6 +502,8 @@ def apply(session: Session, scope: dict, command: ScheduleCommand) -> None:
         case RemindSlot():
             slot = _own_slot(session, scope, command.entity_id)
             expect(session, slot.id, command.base_version, slot.version)
+            _times_changed(session, scope, _own_plan(session, scope, slot.plan_id))
+            set_expected(session, slot.id, slot.version)
             session.execute(text("""
                 UPDATE app.slots SET remind_before_min = :lead WHERE household_id = :household AND id = :entity
             """), {**scope, "lead": command.remind_before_min})

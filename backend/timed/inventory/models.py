@@ -1,6 +1,7 @@
 from calendar import monthrange
 from datetime import UTC, date, datetime
 from decimal import Decimal
+from itertools import pairwise
 from typing import Annotated, ClassVar, Generic, Literal, TypeVar
 from uuid import UUID
 
@@ -223,7 +224,12 @@ class CreatePlan(ScheduleCommand):
             first, last = slot.starts_on or self.starts_on, slot.ends_on or self.ends_on
             if first < self.starts_on or (last is not None and (last < first or (self.ends_on or last) < last)):
                 raise ValueError("A time lies outside its plan")
-        if any(len({getattr(slot, key) for slot in self.slots}) != len(self.slots) for key in ("id", "local_time")):
+        if len({slot.id for slot in self.slots}) != len(self.slots):
+            raise ValueError("Repeated time")
+        # The same time may pause and come back, but never be due twice on one day.
+        days = sorted((slot.local_time, slot.starts_on or self.starts_on, slot.ends_on or self.ends_on or date.max)
+                      for slot in self.slots)
+        if any(earlier[0] == later[0] and later[1] <= earlier[2] for earlier, later in pairwise(days)):
             raise ValueError("Repeated time")
         return self
 

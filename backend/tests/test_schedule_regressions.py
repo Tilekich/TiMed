@@ -87,7 +87,9 @@ def test_plan_says_how_early_it_can_end_on_the_day_of_the_transfer(local):
     assert (plan["earliest_end"], evening["earliest_end"]) == (day(), day())
     local.refuse(api.payload("slot.end", evening["id"], base_version=1, last_day=day(-1)), 409, "plan_has_marks")
     local.ok(api.payload("slot.end", evening["id"], base_version=1, last_day=evening["earliest_end"]))
-    local.ok(api.payload("plan.end", plan["id"], base_version=1, last_day=plan["earliest_end"]))
+    ending = {"last_day": plan["earliest_end"]}
+    local.refuse(api.payload("plan.end", plan["id"], base_version=1, **ending), 409, "stale_version")
+    local.ok(api.payload("plan.end", plan["id"], base_version=local.plans()[0]["version"], **ending))
     assert [row["local_day"] for row in local.intakes(day(-1), day())].count(day(-1)) == 1
 
 
@@ -287,7 +289,8 @@ def test_moving_a_time_after_the_dose_does_not_offer_a_second_one(plans):
     assert [(row["local_time"], row["state"]) for row in plans.intakes()] == [("08:00", "taken")]
     assert [row["local_time"] for row in plans.intakes(day(1))] == ["09:00"]
     # Ending the plan and creating a new one is the same change made differently.
-    plans.ok(api.payload("plan.end", plan, base_version=1, last_day=day()))
+    plans.refuse(api.payload("plan.end", plan, base_version=1, last_day=day()), 409, "stale_version")
+    plans.ok(api.payload("plan.end", plan, base_version=plans.plans()[0]["version"], last_day=day()))
     fresh = {"item_id": item, "dose": "1", "starts_on": day(), "zone": ZONE}
     slots = [{"id": str(uuid4()), "local_time": "10:00"}]
     plans.refuse(api.payload("plan.create", **fresh, slots=slots), 409, "dose_marked_today")

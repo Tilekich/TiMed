@@ -15,7 +15,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 TESTED = frozenset({
-    "86c99313571cf2dcbee2a01994840e3dbd6e97b9849eca12b32984a4ec7fb332",  # 0009_schedule
+    "8d3aaf163f6c01ec775ed841d56e72ff40080099ec30595ac65785e78e0dae6f",  # 0009_schedule
 })
 # Reading the catalog takes tens of milliseconds, so writes rely on a fresh confirmation.
 # Readiness never does. A failed statement still rolls back its whole transaction.
@@ -61,6 +61,16 @@ _OBJECTS = text(r"""
             pg_get_function_result(f.oid), f.prosecdef, f.provolatile, coalesce(array_to_string(f.proconfig, ','), '-'),
             has_function_privilege(f.oid, 'EXECUTE'), f.prosrc)
         FROM pg_proc f JOIN spaces s ON s.oid = f.pronamespace
+        UNION ALL
+        SELECT concat_ws('|', 'schema', nspname, has_schema_privilege(oid, 'USAGE'), has_schema_privilege(oid, 'CREATE'))
+        FROM pg_namespace WHERE nspname IN ('app', 'auth', 'sync', 'catalog')
+        UNION ALL
+        -- Units and packages are read from the medicine catalog. Its other tables are closed and not described here.
+        SELECT concat_ws('|', 'catalog', c.relname, has_table_privilege(c.oid, 'SELECT'),
+            has_any_column_privilege(c.oid, 'INSERT, UPDATE'), has_table_privilege(c.oid, 'DELETE, TRUNCATE'))
+        FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace AND n.nspname = 'catalog'
+        WHERE c.relkind IN ('r', 'p', 'v', 'm') AND (has_any_column_privilege(c.oid, 'SELECT, INSERT, UPDATE')
+            OR has_table_privilege(c.oid, 'DELETE, TRUNCATE'))
     ) objects ORDER BY line COLLATE "C"
 """)
 
@@ -80,12 +90,14 @@ class SchemaContract:
         self.confirmed_at: float | None = None
 
     def holds(self, session: Session, *, fresh: bool = False) -> bool:
-        if not fresh and self.confirmed_at is not None and monotonic() - self.confirmed_at < CONFIRMED_SECONDS:
+        # Read once: another thread may withdraw the confirmation at any moment.
+        confirmed, started = self.confirmed_at, monotonic()
+        if not fresh and confirmed is not None and started - confirmed < CONFIRMED_SECONDS:
             return True
         self.confirmed_at = None
         if digest(session) not in self.tested:
             return False
-        self.confirmed_at = monotonic()
+        self.confirmed_at = started
         return True
 
 

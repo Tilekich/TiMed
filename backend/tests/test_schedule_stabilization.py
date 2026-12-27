@@ -139,10 +139,6 @@ def test_partial_counting_and_withdrawing_the_mark(hand, stock, dose, debits, af
     plans.ok(plans.undo(slot, day(), 1))
     assert hand.balance(batch) == decreased and plans.intakes()[0]["state"] == "unmarked"
     # The decrease is open again, so marking once more asks again and still debits once.
-    with hand.api.owner.begin() as db:
-        db.execute(text("ALTER TABLE app.movements DISABLE TRIGGER USER"))
-        db.execute(text("UPDATE app.movements SET occurred_at = :at WHERE kind = 'adjust'"), {"at": MIDDAY})
-        db.execute(text("ALTER TABLE app.movements ENABLE TRIGGER USER"))
     plans.refuse(plans.take(slot, day(), batch, 2), 409, "manual_debits_changed")
     again = [row["id"] for row in hand.listed(slot).json()["items"]]
     assert not set(again) & set(seen)
