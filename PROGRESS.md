@@ -1,5 +1,38 @@
 # TiMed - progress
 
+## 2026-12-27 - stage 6.1.1, corrections after the second review, ready for a third one
+
+- Branch `feature/schedule-stabilization`, corrections on top of `ce15372`. Local commits only: not
+  pushed, not merged. No migration; the schedule stays off by default; stage 6.2 is not started.
+- One rule behind most corrections: a command counts only together with what its author was shown.
+- Server:
+  - medicine names are compared after Unicode normalization; an unreadable unit adds a question
+    about a manual decrease instead of hiding the decrease;
+  - one version of a plan is replaced once and only within its course; a client that does not know
+    the days of a time cannot change them; the same hour in another zone is a new dose;
+  - a transfer of local reminders names today's doses it was based on and is refused if they changed;
+  - a mark can carry the confirmed expiry, a change of times the version of the plan on screen;
+  - every dose that can be marked can also be checked for manual decreases, however old it is;
+  - the schema digest describes the catalog objects in use like all other tables. The schema itself
+    is unchanged, the digest is new. Hashes of commands from earlier clients are unchanged.
+- Web:
+  - buttons of a plan card, consent to an expired batch and answers about manual decreases are asked
+    again once their subject has changed, and what was typed is kept;
+  - a dose of a finished course asks for its day after midnight;
+  - the form no longer advises returning medicine to the stock in order to mark a dose.
+- `backend/tests/test_schedule_invariants.py` checks ten rules after every step of random sequences
+  of commands from two devices. `TIMED_WALKS=24` runs more of them than the ordinary run.
+- Four existing tests changed: two expect the added fields and the days a page has read, one expects
+  the new advice, one helper waits for response bodies as well. No check was loosened.
+- Checks on disposable PostgreSQL 17.12, two clusters (`C` and ICU `ru-RU`): backend 231 passed and
+  2 skipped on each; the skipped ones separately: catalog speed test, Keycloak 26.8.4. Web 183/183,
+  both builds, migrations down to nothing and up, `verify.sql`, `verify_data.sql`, TLS `verify-full`.
+- Edge with the real API and database, real mouse events: every corrected case, midnight, lost
+  connection; sign-in, import, switch and transfer of reminders through the real Keycloak.
+- Not checked: physical phones and a real screen reader. The `Tests` workflow has not run, because
+  nothing was pushed.
+- Next: a third independent review of this branch. Nothing else before it.
+
 ## 2026-12-27 - stage 6.1.1, corrections after the first review, ready for a second one
 
 - Branch `feature/schedule-stabilization`, corrections on top of `96a0a7f`. Local commits only: not
