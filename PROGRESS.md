@@ -1,5 +1,42 @@
 # TiMed - progress
 
+## 2026-12-27 - stage 6.1.1, corrections after the first review, ready for a second one
+
+- Branch `feature/schedule-stabilization`, corrections on top of `96a0a7f`. Local commits only: not
+  pushed, not merged. No migration; the schedule stays off by default; stage 6.2 is not started.
+- Server:
+  - medicine names are compared without regard to case under any database locale;
+  - a change to the times of a plan raises the version of the plan, so a dose change or an end
+    sent from an outdated page is refused instead of losing or restoring a time;
+  - undoing a counted dose restores each decrease at the time it was made;
+  - the same time may end and come back later within one plan, but is never due twice on a day;
+  - the schema digest also covers schema privileges and the catalog tables the server reads. The
+    schema itself is unchanged, the digest is new;
+  - simultaneous readiness requests share one check that is never older than the request.
+- Web:
+  - a refusal followed by a lost connection keeps the form and everything typed;
+  - forms and confirmations send the version the user has seen, also after a background update;
+  - a dose change on the last day of a course explains itself and never creates an endless plan;
+  - after midnight the new first day is calculated again and shown before it is sent;
+  - a plan that has ended is named as the reason instead of a button that does nothing.
+- Three existing server tests ended or replaced a plan with the version from before its times were
+  changed. They now expect `stale_version` first and then use the current version. A helper that
+  moved ledger entries in time to avoid a known defect is removed. No check was loosened.
+- Decision: `docs/SCHEDULE_API.md` now states the limit of 1000 answers in one mark.
+- Checks on disposable PostgreSQL 17.12, two clusters (`C` and ICU `ru-RU`): backend 189 passed and
+  2 skipped on each; the skipped ones separately: catalog speed test, Keycloak 26.8.4. Web 155/155,
+  both builds, migrations down to nothing and up, `verify.sql`, `verify_data.sql`, backup and restore.
+- An earlier full run on `C` had one failure in the catalog tests: a query met its one-second limit
+  while the Web build was running on the same computer. The repeated run without it passed.
+- Every correction was removed once in a private copy: tests notice all 20 server and 26 Web cases.
+- Edge with the real API and database: lost connection, outdated pages, last day of a course and
+  midnight on a shifted clock, then a real midnight with four pages, two of them offline. One more run went through the real Keycloak sign-in.
+- PostgreSQL over TLS, `verify-full`: a trusted certificate works; an unknown authority, another
+  host, an expired certificate, a missing authority file and a server without TLS are refused.
+- Not checked: physical phones and a real screen reader. The `Tests` workflow has not run, because
+  nothing was pushed.
+- Next: a second independent review of this branch. Nothing else before it.
+
 ## 2026-12-25 - stage 6.1.1, schedule stabilization, ready for review
 
 - Branch `feature/schedule-stabilization` from `336b8ac`. Not merged. No migration was
