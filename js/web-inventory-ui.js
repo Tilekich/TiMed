@@ -21,7 +21,8 @@ const conflictMessages = {
 };
 
 // The form is still right in front of the user and one answer away from being accepted.
-const CORRECTABLE = ['manual_debits_changed', 'debit_not_countable', 'partial_count_unconfirmed', 'dose_marked_today', 'time_in_use'];
+const CORRECTABLE = ['manual_debits_changed', 'debit_not_countable', 'partial_count_unconfirmed', 'dose_marked_today', 'time_in_use',
+  'expired_batch'];
 
 export function createWebInventory({ api, store, ui, cutoverEnabled, fence }) {
   const guard = createSessionGuard();

@@ -1,5 +1,5 @@
 import { stockAmount } from './inventory-data.js';
-import { countedAmount, debitProblem, spareAfter } from './manual-debits.js';
+import { countedAmount, debitProblem, MAX_ANSWERS, spareAfter } from './manual-debits.js';
 import { dateKey, escapeHtml as E, fmtShortDate, plural, validDate } from './utils.js';
 import { expiryLabel } from './expiry-label.js';
 
@@ -8,7 +8,8 @@ export const scheduleMessages = {
   schedule_read_only: 'Расписание сейчас доступно только для чтения. Проверьте результат команды без повтора.',
   dose_marked_today: 'Сегодняшняя доза этого лекарства уже отмечена. Начните новое время с завтра или подтвердите дополнительный приём.',
   manual_debits_changed: 'Ручные списания изменились, отметка не сохранена. Ответьте по каждому списанию ниже.',
-  debit_not_countable: 'Это списание нельзя засчитать как приём. Выберите «не эта доза».',
+  manual_debits_limit: `Ручных списаний больше ${MAX_ANSWERS}, ответить по каждому нельзя. Отметка не сохранена.`,
+  debit_not_countable: 'Это списание нельзя связать с приёмом. Если это та же доза, не отмечайте приём: запас уже уменьшен.',
   partial_count_unconfirmed: 'Списано не ровно на дозу. Подтвердите, как разделить количество.',
   expired_batch: 'Срок этой партии истёк. Подтвердите её использование или выберите другую.',
   batch_archived: 'Отменить отметку нельзя: партия уже в архиве.',
@@ -18,6 +19,7 @@ export const scheduleMessages = {
   invalid_transition: 'Отметка уже изменилась. Список обновлён.',
   schedule_limit: 'Достигнут предел: 50 действующих времён приёма.',
   day_outside_plan: 'Этот день не входит в план.',
+  slot_days_changed: 'Одно из времён действует в другие дни. Откройте план ещё раз и проверьте их.',
   future_day: 'Будущий приём отметить нельзя.',
   batch_mismatch: 'Эта партия относится к другому лекарству.',
   invalid_taken_at: 'Проверьте время приёма: оно не может быть в будущем.',
@@ -123,7 +125,8 @@ export function createScheduleUI({ api, ui, session, submitCommand, readInto, re
   /** The clock of the device is ahead of the server or behind it: its midnight says nothing about the day of the server. */
   const lagging = () => enabled() && schedule().plans.some((plan) => dayIn(plan.zone) && dayIn(plan.zone) !== plan.today);
   const shownDay = () => schedule()?.plans?.map((plan) => plan.today).sort().at(-1) ?? '';
-  const todayOf = (planId) => planOf(planId)?.today ?? shownDay();
+  // Once a plan has ended its day is unknown: another plan may live in another zone, and the clock of this device may be wrong.
+  const dayOf = (dose) => planOf(dose.plan_id)?.today ?? null;
   const OFFLINE = 'Нет связи с сервером. Введённое сохранено на экране, изменения не отправлены. Повторите позже.';
 
   /** Asks the server for the current day. Open sheets are never touched: only their owner may close them. */
@@ -209,7 +212,8 @@ export function createScheduleUI({ api, ui, session, submitCommand, readInto, re
     const plan = planOf(dose.plan_id);
     const sameZone = (plan?.zone ?? null) === zone();
     known.set(dose.id, dose);
-    opened = { id: dose.id, version: dose.version, day: todayOf(dose.plan_id), debits: null };
+    // `fresh` tells whether the list of decreases is the latest one; answers to an older list are kept but not sent.
+    opened = { id: dose.id, version: dose.version, day: dayOf(dose), debits: null, fresh: false, turn: 0, expiredFor: '' };
     ui.openSheet(`
       ${ui.sheetHead(dose.display_name, `${E(fmtShortDate(dose.local_day))} · ${E(dose.local_time)} · ${amount(dose)}`)}
       <p class="sheet__note" role="status">Состояние: <b>${stateOf(dose)}</b>.
@@ -223,7 +227,7 @@ export function createScheduleUI({ api, ui, session, submitCommand, readInto, re
           <div id="server-dose-batches"></div>
           ${sameZone ? `<label class="field"><span class="field__label">Время приёма (необязательно)</span><input type="time" name="taken"></label>` : ''}
           <label class="sheet__note" id="server-dose-expired" hidden>
-            <input type="checkbox" name="expired"> Срок партии истёк. Подтверждаю, что принято лекарство из неё</label>
+            <input type="checkbox" name="expired"> <span id="server-dose-expired-text"></span></label>
           <label class="sheet__note" id="server-dose-past" hidden><input type="checkbox" name="past">
             Начался новый день. Подтверждаю, что отмечаю приём за ${E(fmtShortDate(dose.local_day))}</label>
           <div class="form-error" role="alert"></div>
@@ -249,6 +253,8 @@ export function createScheduleUI({ api, ui, session, submitCommand, readInto, re
     const origin = session();
     const current = opened;
     if (!origin?.cabinet || !current) return false;
+    const turn = ++current.turn;
+    current.fresh = false;
     let items = null;
     try {
       items = (await api.schedule.debits(origin.profile, origin.cabinet.id, dose.slot_id, dose.local_day, origin.signal)).items;
@@ -257,8 +263,9 @@ export function createScheduleUI({ api, ui, session, submitCommand, readInto, re
     }
     // A decrease may come from another device: the balances beside the question must include it.
     if (items?.length && !reloaded && session() === origin && opened === current) await reload();
-    if (session() !== origin || opened !== current) return false;
-    if (items) current.debits = items;
+    // A slower answer to an earlier question must not replace a newer list.
+    if (session() !== origin || opened !== current || current.turn !== turn) return false;
+    if (items) Object.assign(current, { debits: items, fresh: true });
     renderDebits(dose);
     return Boolean(items);
   }
@@ -272,11 +279,12 @@ export function createScheduleUI({ api, ui, session, submitCommand, readInto, re
     const node = $('#server-dose-debits');
     if (!node || !form) return;
     const answers = answersIn(form);
-    const { debits } = opened;
+    const debits = opened.debits ?? [];
     const meds = session().user.meds;
-    node.innerHTML = !debits ? `<p class="sheet__note" role="alert">Не удалось проверить ручные списания. Без проверки доза может
-        списаться дважды.</p><button class="btn btn--ghost btn--sm" type="button" data-action="schedule-debits">Проверить ещё раз</button>`
-      : debits.map((row) => {
+    node.innerHTML = (opened.fresh ? '' : `<p class="sheet__note" role="alert">Не удалось проверить ручные списания. Без проверки доза может
+        списаться дважды. Ваши ответы сохранены.</p><button class="btn btn--ghost btn--sm" type="button" data-action="schedule-debits">Проверить ещё раз</button>`)
+      + (debits.length > MAX_ANSWERS ? `<p class="sheet__note" role="alert">С этого дня накопилось ручных списаний: ${debits.length}. Ответить можно не больше чем
+        по ${MAX_ANSWERS}, поэтому отметить этот приём нельзя. Запас не изменён.</p>` : debits.map((row) => {
         const batch = meds.find((med) => med.id === row.batch_id);
         const chosen = answers.get(row.id);
         return `<fieldset class="transfer-group"><legend>${E(new Date(row.occurred_at).toLocaleString('ru', { dateStyle: 'short', timeStyle: 'short' }))} · списано вручную
@@ -284,11 +292,11 @@ export function createScheduleUI({ api, ui, session, submitCommand, readInto, re
           <p class="form-hint">${E(row.display_name)}${batch ? ` · ${E(expiryLabel(batch))}` : ''}</p>
           <label class="field"><span class="field__label">Это та же доза?</span><select data-debit="${E(row.id)}">
             <option value="">Выберите</option>
-            ${row.countable ? `<option value="same"${chosen === 'same' ? ' selected' : ''}>Да, эта доза уже списана</option>` : ''}
+            <option value="${row.countable ? 'same' : 'blocked'}"${['same', 'blocked'].includes(chosen) ? ' selected' : ''}>Да, эта доза уже списана</option>
             <option value="separate"${chosen === 'separate' ? ' selected' : ''}>Нет, это другое списание</option></select></label>
-          ${row.countable ? '' : `<p class="form-hint">Засчитать его как приём нельзя. Если это та же доза, сначала верните количество
-            в карточке партии${batch ? '' : ' (или попросите об этом автора списания)'}, затем выберите «другое списание».</p>`}</fieldset>`;
-      }).join('') + (debits.length && countedEarlier(dose) ? `<p class="form-hint">Одно списание — это один приём. Если вы уже учли его
+          ${row.countable ? '' : `<p class="form-hint">Связать это списание с приёмом TiMed пока не может. Если это та же доза, не отмечайте
+            приём: запас уже уменьшен.</p>`}</fieldset>`;
+      }).join('')) + (debits.length && countedEarlier(dose) ? `<p class="form-hint">Одно списание — это один приём. Если вы уже учли его
         при переносе расписания, выберите «Нет, это другое списание».</p>` : '') + (debits.length ? `<label class="sheet__note" id="server-dose-partial" hidden><input type="checkbox" name="partial">
         <span id="server-dose-partial-text"></span></label>` : '');
     renderBatches(dose);
@@ -299,6 +307,11 @@ export function createScheduleUI({ api, ui, session, submitCommand, readInto, re
     const form = $('#server-dose-form');
     const node = $('#server-dose-batches');
     if (!node || !form) return;
+    if (opened.debits?.length > MAX_ANSWERS) {
+      node.innerHTML = '';
+      $('#server-dose-expired').hidden = true;
+      return;
+    }
     const answers = answersIn(form);
     const same = (opened.debits ?? []).filter((row) => answers.get(row.id) === 'same');
     const previous = form.elements.batch?.value;
@@ -306,16 +319,25 @@ export function createScheduleUI({ api, ui, session, submitCommand, readInto, re
     const chosen = batches.find((batch) => batch.id === (same[0]?.batch_id ?? previous)) ?? batches[0];
     const unanswered = (opened.debits ?? []).some((row) => row.countable && !answers.get(row.id));
     node.innerHTML = batches.length ? `<label class="field"><span class="field__label">Списать из партии</span><select name="batch" id="server-dose-batch">
-        ${batches.map((batch) => `<option value="${E(batch.id)}"${batch.expired ? ' data-expired="1"' : ''}${batch === chosen ? ' selected' : ''}>${E(expiryLabel(batch))} · остаток ${E(batch.qty)} ${E(batch.unit)}${batch.expired ? ' · просрочена' : ''}</option>`).join('')}
+        ${batches.map((batch) => `<option value="${E(batch.id)}"${batch.expired ? ' data-expired="1"' : ''}${batch === chosen ? ' selected' : ''} data-exp="${E(batch.exp || '')}">${E(expiryLabel(batch))} · остаток ${E(batch.qty)} ${E(batch.unit)}${batch.expired ? ' · просрочена' : ''}</option>`).join('')}
       </select></label>` : `<p class="sheet__note">Ни в одной партии нет количества на целую дозу. ${unanswered
         ? 'Если доза уже списана вручную, ответьте на вопрос выше. Иначе пополните запас.' : 'Пополните запас, чтобы отметить приём.'}</p>`;
-    $('#server-dose-expired').hidden = !chosen?.expired;
+    showExpired(form, chosen?.expired ? chosen : null);
     const partial = $('#server-dose-partial');
     if (!partial) return;
     const text = countedAmount(same, dose.quantity, unitOf(dose.unit));
     if (partial.hidden !== !text || $('#server-dose-partial-text').textContent !== text) form.elements.partial.checked = false;
     partial.hidden = !text;
     $('#server-dose-partial-text').textContent = text;
+  }
+
+  /** Consent is given for one batch with one expiry, whoever has selected another one: the user, an answer or an update. */
+  function showExpired(form, batch) {
+    const key = batch ? `${batch.id}|${batch.exp}` : '';
+    if (opened.expiredFor !== key) form.elements.expired.checked = false;
+    opened.expiredFor = key;
+    $('#server-dose-expired').hidden = !batch;
+    if (batch) $('#server-dose-expired-text').textContent = `Срок этой партии истёк (${expiryLabel(batch)}). Подтверждаю, что принято лекарство из неё`;
   }
 
   // A background update must not turn an answer about the state on screen into one about a newer state.
@@ -328,7 +350,7 @@ export function createScheduleUI({ api, ui, session, submitCommand, readInto, re
 
   /** A dose opened before midnight belongs to the previous day, and only the user can confirm that this is meant. */
   function dayPassed(dose) {
-    return opened?.id === dose.id && opened.day !== todayOf(dose.plan_id);
+    return opened?.id === dose.id && opened.day !== dayOf(dose);
   }
 
   function take(form) {
@@ -345,9 +367,13 @@ export function createScheduleUI({ api, ui, session, submitCommand, readInto, re
       error.textContent = `Начался новый день. Подтвердите, что отмечаете приём за ${fmtShortDate(dose.local_day)}.`;
       return;
     }
-    const debits = opened?.id === dose.id ? opened.debits : null;
+    const debits = opened?.id === dose.id && opened.fresh ? opened.debits : null;
     if (!debits) {
-      error.textContent = 'Дождитесь проверки ручных списаний.';
+      error.textContent = 'Дождитесь проверки ручных списаний. Если она не удалась, нажмите «Проверить ещё раз».';
+      return;
+    }
+    if (debits.length > MAX_ANSWERS) {
+      error.textContent = scheduleMessages.manual_debits_limit;
       return;
     }
     const answers = answersIn(form);
@@ -377,6 +403,7 @@ export function createScheduleUI({ api, ui, session, submitCommand, readInto, re
       return;
     }
     mark(dose, { kind: 'intake.take', batch_id: batch.value, confirm_expired: isExpired,
+      ...(isExpired && batch.selectedOptions[0].dataset.exp ? { confirmed_expiry: batch.selectedOptions[0].dataset.exp } : {}),
       manual_debits: debits.map((row) => ({ id: row.id, answer: answers.get(row.id) })), ...(split ? { confirm_partial: true } : {}),
       ...(at ? { taken_at: at.toISOString() } : {}) }, error, () => loadDebits(dose, true));
   }
@@ -401,10 +428,12 @@ export function createScheduleUI({ api, ui, session, submitCommand, readInto, re
   function planNeedsExtra(form) {
     const old = form.dataset.replaces && planOf(form.dataset.replaces);
     const start = form.elements.start.value;
-    // Finished times and those that begin later were not due on the first day either.
-    const kept = new Set(old ? old.slots.filter((slot) => (!slot.added_on || slot.added_on <= start) &&
+    const chosenZone = form.elements.zone?.value ?? old?.zone;
+    // Finished times and those that begin later were not due on the first day either. The same hour in another zone
+    // is another moment.
+    const kept = new Set(old && old.zone === chosenZone && old.starts_on <= start ? old.slots.filter((slot) => (!slot.added_on || slot.added_on <= start) &&
       (!slot.ends_on || slot.ends_on >= start)).map((slot) => slot.local_time) : []);
-    const today = old ? old.today : dateKey();
+    const today = !old ? dateKey() : old.zone === chosenZone ? old.today : dayIn(chosenZone) || old.today;
     return start <= today && takenToday(old ? old.item_id : form.elements.medicine.value) &&
       Array.from(form.querySelectorAll('[name="time"]')).some((node) => !kept.has(node.value) &&
         (node.closest('[data-time-row]').dataset.first || start) <= today);
@@ -430,11 +459,8 @@ export function createScheduleUI({ api, ui, session, submitCommand, readInto, re
       ui.toast('Сначала добавьте лекарство в аптечку');
       return;
     }
+    // A plan is replaced only from its card, which has just checked that it still exists.
     const old = replaces && planOf(replaces);
-    if (replaces && !old) {
-      ui.toast(PLAN_GONE);
-      return;
-    }
     const chosen = old?.item_id ?? (items.some((item) => item.id === itemId) ? itemId : items[0].id);
     const start = old ? doseStart(old) : firstDay(chosen);
     const end = old?.ends_on ?? '';
@@ -532,8 +558,12 @@ export function createScheduleUI({ api, ui, session, submitCommand, readInto, re
         if ((starts && end.value && starts > end.value) || (ends && ends < (starts || start.value))) {
           throw new Error(`Время ${time} не попадает в дни плана. Уберите его или измените последний день.`);
         }
+        // Days that differ from those of the old plan are named, so the server can tell a decision from an oversight.
+        const before = old ? old.slots.filter((slot) => slot.local_time === time) : [];
+        const goesOn = before.some((slot) => (!slot.added_on || slot.added_on <= start.value) && (!slot.ends_on || (ends && ends <= slot.ends_on)));
+        const named = starts || (before.length && !goesOn ? start.value : '');
         return { id: api.newId(), local_time: time, ...(lead ? { remind_before_min: Number(lead) } : {}),
-          ...(starts ? { starts_on: starts } : {}), ...(ends ? { ends_on: ends } : {}) };
+          ...(named ? { starts_on: named } : {}), ...(ends ? { ends_on: ends } : {}) };
       });
       // The same time may end and come back later, but not be due twice on one day.
       const twice = slots.find((slot, index) => slots.slice(index + 1).some((other) => other.local_time === slot.local_time &&
@@ -575,17 +605,23 @@ export function createScheduleUI({ api, ui, session, submitCommand, readInto, re
     return Boolean(plan) && form.elements.start.value <= plan.today && takenToday(plan.item_id);
   }
 
+  const currentSlots = (plan) => plan.slots.filter((slot) => !slot.ends_on || slot.ends_on >= plan.today);
+  const slotLabel = (plan, slot) => `${slot.local_time}${slot.added_on > plan.today ? ` с ${fmtShortDate(slot.added_on)}` : ''}${
+    slot.ends_on && slot.ends_on !== plan.ends_on ? ` · до ${fmtShortDate(slot.ends_on)}` : ''}`;
+
   function openPlan(plan) {
     const shared = plan.visibility === 'family';
-    const slots = plan.slots.filter((slot) => !slot.ends_on || slot.ends_on >= plan.today);
+    const slots = currentSlots(plan);
     const start = slotStart(plan);
+    // Every button carries what the card shows, so a change behind the card is noticed before the button acts.
+    const seen = (slot) => `data-day="${E(plan.today)}" data-seen="${E(seenState(plan, slot))}"`;
     ui.openSheet(`
       ${ui.sheetHead(plan.display_name, `${E(plan.dose)} ${E(unitOf(plan.unit))} · с ${E(fmtShortDate(plan.starts_on))}${plan.ends_on ? ` по ${E(fmtShortDate(plan.ends_on))}` : ''}`)}
-      <div class="rem-list">${slots.map((slot) => `<span class="rem">${E(slot.local_time)}${slot.ends_on && slot.ends_on !== plan.ends_on ? ` · до ${E(fmtShortDate(slot.ends_on))}` : plan.editable && slots.length > 1 ? `
-        <button type="button" data-action="schedule-slot-end" data-id="${E(slot.id)}" data-plan="${E(plan.id)}" aria-label="Убрать время ${E(slot.local_time)}">${ui.icon('x')}</button>` : ''}</span>`).join('')}</div>
+      <div class="rem-list">${slots.map((slot) => `<span class="rem">${E(slotLabel(plan, slot))}${!(slot.ends_on && slot.ends_on !== plan.ends_on) && plan.editable && slots.length > 1 ? `
+        <button type="button" data-action="schedule-slot-end" data-id="${E(slot.id)}" data-plan="${E(plan.id)}" ${seen(slot)} aria-label="Убрать время ${E(slot.local_time)}">${ui.icon('x')}</button>` : ''}</span>`).join('')}</div>
       <p class="form-hint">Часовой пояс плана: ${E(plan.zone)}. ${shared ? 'План виден участникам аптечки.' : 'План виден только вам.'}</p>
       ${plan.editable ? `
-        <form id="server-slot-form" data-plan="${E(plan.id)}" data-today="${E(plan.today)}" class="rem-add">
+        <form id="server-slot-form" data-plan="${E(plan.id)}" data-version="${E(plan.version)}" data-today="${E(plan.today)}" class="rem-add">
           <label class="field"><span class="field__label">Добавить время</span><input type="time" name="time" required></label>
           <label class="field"><span class="field__label">Первый день</span><input type="date" name="start" value="${E(start)}" min="${E(plan.starts_on)}" required></label>
           ${start > plan.today && takenToday(plan.item_id) ? `<p class="form-hint">Сегодняшняя доза уже отмечена, поэтому новое время предложено с завтра.</p>` : ''}
@@ -594,9 +630,9 @@ export function createScheduleUI({ api, ui, session, submitCommand, readInto, re
           <div class="form-error" role="alert"></div>
         </form>
         <div class="detail-actions">
-          <button class="btn btn--ghost" type="button" data-action="schedule-dose-change" data-id="${E(plan.id)}">Изменить дозу</button>
-          <button class="btn btn--ghost" type="button" data-action="${shared ? 'schedule-hide' : 'schedule-share'}" data-id="${E(plan.id)}">${shared ? 'Сделать приватным' : 'Показать участникам'}</button>
-          <button class="btn btn--coral" type="button" data-action="schedule-end" data-id="${E(plan.id)}">Завершить план</button>
+          <button class="btn btn--ghost" type="button" data-action="schedule-dose-change" data-id="${E(plan.id)}" ${seen()}>Изменить дозу</button>
+          <button class="btn btn--ghost" type="button" data-action="${shared ? 'schedule-hide' : 'schedule-share'}" data-id="${E(plan.id)}" ${seen()}>${shared ? 'Сделать приватным' : 'Показать участникам'}</button>
+          <button class="btn btn--coral" type="button" data-action="schedule-end" data-id="${E(plan.id)}" ${seen()}>Завершить план</button>
         </div>` : ''}`);
   }
 
@@ -606,7 +642,7 @@ export function createScheduleUI({ api, ui, session, submitCommand, readInto, re
   function confirmSheet(title, text, action, id, label, back = id) {
     const plan = planOf(back);
     ui.openSheet(`${ui.sheetHead(title)}${text}
-      <div class="detail-actions"><button class="btn btn--primary" type="button" data-action="${action}" data-id="${E(id)}" data-plan="${E(back)}" data-day="${E(todayOf(back))}"
+      <div class="detail-actions"><button class="btn btn--primary" type="button" data-action="${action}" data-id="${E(id)}" data-plan="${E(back)}" data-day="${E(plan.today)}"
         data-seen="${E(seenState(plan, plan.slots.find((slot) => slot.id === id)))}">${label}</button>
         <button class="btn btn--ghost" type="button" data-action="schedule-plan" data-id="${E(back)}">Назад</button></div>`);
   }
@@ -635,7 +671,7 @@ export function createScheduleUI({ api, ui, session, submitCommand, readInto, re
     });
   }
 
-  /** The question was asked before midnight or before a change on another device: ask it again instead of sending. */
+  /** The screen was drawn before midnight or before a change on another device: show it again instead of acting. */
   function outdatedQuestion({ day, seen }, plan, slot, again) {
     const passed = day && day !== plan.today;
     if (!passed && (!seen || seen === seenState(plan, slot))) return false;
@@ -678,6 +714,35 @@ export function createScheduleUI({ api, ui, session, submitCommand, readInto, re
         <button class="btn btn--ghost" type="button" data-action="schedule-dose" data-id="${E(dose.id)}">Назад</button></div>`);
   }
 
+  /** The buttons of a card act only on the plan that the card shows. */
+  const fromCard = (data, act) => withPlan(data.id, (plan) => { if (!outdatedQuestion(data, plan, plan, () => openPlan(plan))) act(plan); });
+  const timesNote = (plan) => `<p class="sheet__note">Времена приёма в плане: ${E(currentSlots(plan).map((slot) => slotLabel(plan, slot)).join(', ') || 'нет')}.</p>`;
+
+  function askSlotEnd(plan, slot) {
+    const done = schedule().doses.some((dose) => dose.slot_id === slot.id && ['taken', 'counted_before'].includes(dose.state));
+    const added = done && schedule().doses.find((dose) => dose.item_id === plan.item_id && dose.slot_id !== slot.id && dose.state === 'unmarked' &&
+      plan.slots.some((row) => row.id === dose.slot_id && row.added_on === plan.today));
+    confirmSheet(`Убрать время ${E(slot.local_time)}`, `<p class="sheet__note">${untouched(plan, slot)
+      ? 'По этому времени нет отметок, поэтому оно будет удалено.' : `Последний день: ${E(fmtShortDate(lastDay(plan, slot)))}. История приёмов сохранится.`}</p>
+      ${timesNote(plan)}
+      ${added ? `<p class="sheet__note" role="alert">Время ${E(added.local_time)} действует с сегодняшнего дня и ещё не отмечено, а доза в ${E(slot.local_time)} уже принята.
+        Вы перенесли время? Тогда не принимайте лекарство второй раз: уберите ${E(added.local_time)} и добавьте его с завтра.
+        Если это отдельный приём, ничего менять не нужно.</p>` : ''}`,
+    'schedule-slot-end-confirm', slot.id, 'Убрать время', plan.id);
+  }
+
+  function askEnd(plan) {
+    confirmSheet('Завершить план', `<p class="sheet__note">${untouched(plan)
+      ? 'По этому плану нет отметок, поэтому он будет удалён.' : `Последний день: ${E(fmtShortDate(lastDay(plan)))}. История приёмов сохранится.`}
+      Остаток не изменится.</p>${timesNote(plan)}`, 'schedule-end-confirm', plan.id, 'Завершить план');
+  }
+
+  function askShare(plan) {
+    confirmSheet('Показать план участникам', `<p class="sheet__note">Участники этой аптечки увидят
+      план, дозу и всю историю приёмов, включая прошлую. Скрыть план можно, но увиденное останется известным.
+      Личные лекарства лучше хранить в личной аптечке.</p>${timesNote(plan)}`, 'schedule-share-confirm', plan.id, 'Показать план и историю');
+  }
+
   const actions = {
     'schedule-dose': ({ id }) => openDose(id),
     'schedule-reload': () => ui.toast('Расписание актуально.'),
@@ -689,7 +754,7 @@ export function createScheduleUI({ api, ui, session, submitCommand, readInto, re
     'schedule-new': ({ item }) => openPlanForm({ itemId: item }),
     'schedule-plans': openPlans,
     'schedule-plan': ({ id }) => withPlan(id, openPlan),
-    'schedule-dose-change': ({ id }) => openPlanForm({ replaces: id }),
+    'schedule-dose-change': (data) => fromCard(data, (plan) => openPlanForm({ replaces: plan.id })),
     'schedule-time-add': () => {
       const box = $('#server-plan-times');
       if (box.children.length < 24) box.insertAdjacentHTML('beforeend', timeField('20:00'));
@@ -701,21 +766,10 @@ export function createScheduleUI({ api, ui, session, submitCommand, readInto, re
       if (row.parentElement.children.length > 1) row.remove();
       showExtra(form);
     },
-    'schedule-slot-end': ({ id, plan: planId }) => withPlan(planId, (plan) => {
-      const slot = plan.slots.find((row) => row.id === id);
-      if (!slot) {
-        ui.toast('Этого времени в плане уже нет.');
-        return;
-      }
-      const done = schedule().doses.some((dose) => dose.slot_id === id && ['taken', 'counted_before'].includes(dose.state));
-      const added = done && schedule().doses.find((dose) => dose.item_id === plan.item_id && dose.slot_id !== id && dose.state === 'unmarked' &&
-        plan.slots.some((row) => row.id === dose.slot_id && row.added_on === plan.today));
-      confirmSheet(`Убрать время ${E(slot.local_time)}`, `<p class="sheet__note">${untouched(plan, slot)
-        ? 'По этому времени нет отметок, поэтому оно будет удалено.' : `Последний день: ${E(fmtShortDate(lastDay(plan, slot)))}. История приёмов сохранится.`}</p>
-        ${added ? `<p class="sheet__note" role="alert">Время ${E(added.local_time)} действует с сегодняшнего дня и ещё не отмечено, а доза в ${E(slot.local_time)} уже принята.
-          Вы перенесли время? Тогда не принимайте лекарство второй раз: уберите ${E(added.local_time)} и добавьте его с завтра.
-          Если это отдельный приём, ничего менять не нужно.</p>` : ''}`,
-      'schedule-slot-end-confirm', id, 'Убрать время', plan.id);
+    'schedule-slot-end': (data) => withPlan(data.plan, (plan) => {
+      const slot = plan.slots.find((row) => row.id === data.id);
+      if (!slot) ui.toast('Этого времени в плане уже нет.');
+      else if (!outdatedQuestion(data, plan, slot, () => openPlan(plan))) askSlotEnd(plan, slot);
     }),
     'schedule-slot-end-confirm': (data) => withPlan(data.plan, (plan) => {
       const slot = plan.slots.find((row) => row.id === data.id);
@@ -723,25 +777,19 @@ export function createScheduleUI({ api, ui, session, submitCommand, readInto, re
         ui.toast('Этого времени в плане уже нет.');
         return;
       }
-      if (outdatedQuestion(data, plan, slot, () => actions['schedule-slot-end'](data))) return;
-      void submitCommand({ kind: 'slot.end', entity_id: slot.id, base_version: slot.version, last_day: lastDay(plan, slot) });
+      if (outdatedQuestion(data, plan, slot, () => askSlotEnd(plan, slot))) return;
+      void submitCommand({ kind: 'slot.end', entity_id: slot.id, base_version: slot.version, plan_version: plan.version, last_day: lastDay(plan, slot) });
     }),
-    'schedule-end': ({ id }) => withPlan(id, (plan) => {
-      confirmSheet('Завершить план', `<p class="sheet__note">${untouched(plan)
-        ? 'По этому плану нет отметок, поэтому он будет удалён.' : `Последний день: ${E(fmtShortDate(lastDay(plan)))}. История приёмов сохранится.`}
-        Остаток не изменится.</p>`, 'schedule-end-confirm', id, 'Завершить план');
-    }),
+    'schedule-end': (data) => fromCard(data, askEnd),
     'schedule-end-confirm': (data) => withPlan(data.id, (plan) => {
-      if (outdatedQuestion(data, plan, plan, () => actions['schedule-end'](data))) return;
+      if (outdatedQuestion(data, plan, plan, () => askEnd(plan))) return;
       void submitCommand({ kind: 'plan.end', entity_id: plan.id, base_version: plan.version, last_day: lastDay(plan) });
     }),
-    'schedule-share': ({ id }) => withPlan(id, () => confirmSheet('Показать план участникам', `<p class="sheet__note">Участники этой аптечки увидят
-      план, дозу и всю историю приёмов, включая прошлую. Скрыть план можно, но увиденное останется известным.
-      Личные лекарства лучше хранить в личной аптечке.</p>`, 'schedule-share-confirm', id, 'Показать план и историю')),
+    'schedule-share': (data) => fromCard(data, askShare),
     'schedule-share-confirm': (data) => withPlan(data.id, (plan) => {
-      if (!outdatedQuestion(data, plan, plan, () => actions['schedule-share'](data))) share(plan, 'family');
+      if (!outdatedQuestion(data, plan, plan, () => askShare(plan))) share(plan, 'family');
     }),
-    'schedule-hide': ({ id }) => withPlan(id, (plan) => share(plan, 'private')),
+    'schedule-hide': (data) => fromCard(data, (plan) => share(plan, 'private')),
     'schedule-history': () => openHistory(),
     'schedule-history-earlier': () => openHistory(shift(week, -7)),
     'schedule-history-later': () => openHistory(shift(week, 7))
@@ -759,6 +807,17 @@ export function createScheduleUI({ api, ui, session, submitCommand, readInto, re
       error.textContent = PLAN_GONE;
       return;
     }
+    if (form.dataset.version && Number(form.dataset.version) !== plan.version) {
+      // The new time was chosen beside other times: show the current ones and keep what was typed.
+      openPlan(plan);
+      const again = $('#server-slot-form');
+      if (!again) return;
+      again.elements.time.value = time.value;
+      if (start.value >= plan.today) again.elements.start.value = start.value;
+      showExtra(again);
+      again.querySelector('.form-error').textContent = 'План изменился. Проверьте времена и отправьте ещё раз.';
+      return;
+    }
     const passed = firstDayPassed(form, plan.today);
     const additional = needsExtra(form);
     if (passed) {
@@ -767,7 +826,8 @@ export function createScheduleUI({ api, ui, session, submitCommand, readInto, re
     } else if (!validDate(start.value) || start.value < plan.starts_on) error.textContent = 'Проверьте первый день.';
     else if (additional && !extra.checked) error.textContent = EXTRA;
     else void submitCommand({ kind: 'slot.add', entity_id: api.newId(), plan_id: plan.id, local_time: time.value,
-      starts_on: start.value, ...(additional ? { additional_dose: true } : {}) }, error, false, askExtra(form));
+      starts_on: start.value, ...(form.dataset.version ? { plan_version: plan.version } : {}),
+      ...(additional ? { additional_dose: true } : {}) }, error, false, askExtra(form));
   }
 
   const READING = new Set(['schedule-reload', 'schedule-dose', 'schedule-plans', 'schedule-plan', 'schedule-history', 'schedule-history-earlier', 'schedule-history-later']);
@@ -839,7 +899,10 @@ export function createScheduleUI({ api, ui, session, submitCommand, readInto, re
         return true;
       }
       if (element.id !== 'server-dose-batch') return false;
-      $('#server-dose-expired').hidden = element.selectedOptions[0]?.dataset.expired !== '1';
+      // The batch may have been corrected since the list was drawn, so what the list shows is what counts.
+      const option = element.selectedOptions[0];
+      const med = session()?.user.meds.find((row) => row.id === option?.value);
+      if (opened) showExpired($('#server-dose-form'), option?.dataset.expired === '1' ? { ...med, id: option.value, exp: option.dataset.exp } : null);
       return true;
     }
   };

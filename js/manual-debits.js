@@ -1,3 +1,6 @@
+/** How many decreases one command can explain; the server has the same limit. */
+export const MAX_ANSWERS = 1000;
+
 /** Amounts are decimal strings with up to six digits after the point, so they are added as integers. */
 const scaled = (value) => {
   const [whole, fraction = ''] = String(value).split('.');
@@ -26,11 +29,17 @@ export function countedAmount(counted, dose, unit) {
 
 /** Nothing is assumed: every decrease needs an answer, and one dose comes from one batch. */
 export function debitProblem(debits, answers, batchId) {
+  // An entry is never moved to another batch: both describe what has really left the box.
+  const twice = 'не отмечайте приём: запас уже уменьшен, отметка уменьшила бы его второй раз.';
+  if (debits.some((row) => answers.get(row.id) === 'blocked')) {
+    return `Связать это списание с приёмом TiMed пока не может. Если доза уже списана, ${twice}`;
+  }
   if (debits.some((row) => !['same', 'separate'].includes(answers.get(row.id)))) {
     return 'Ответьте по каждому ручному списанию: одна доза не должна уменьшить запас дважды.';
   }
   const same = debits.filter((row) => answers.get(row.id) === 'same');
-  if (new Set(same.map((row) => row.batch_id)).size > 1) return `Одну дозу можно засчитать только из одной партии. Списанное из другой
-    верните в её карточке, а здесь выберите для него «Нет, это другое списание».`;
+  if (new Set(same.map((row) => row.batch_id)).size > 1) {
+    return `Приём можно связать со списаниями только из одной партии. Если доза взята из двух, ${twice}`;
+  }
   return same.length && same[0].batch_id !== batchId ? 'Выберите партию, из которой доза уже списана.' : '';
 }

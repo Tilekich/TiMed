@@ -82,7 +82,7 @@ export function unexplainedDebits(groups, selected, answers, debits) {
 
 /** `split` holds the indexes of groups whose times become separate plans. */
 export function buildTransfer({
-  plan, groups, selected, split, answers, separate, debits, history, consent, zone, today, commandId
+  plan, groups, selected, split, answers, separate, debits, taken = [], history, consent, zone, today, commandId
 }) {
   const chosen = groups.flatMap((group, index) => {
     const entries = group.entries.filter((entry) => selected.has(entry.id));
@@ -107,6 +107,8 @@ export function buildTransfer({
     command_id: commandId, plan, zone, starts_on: today, groups: chosen, history,
     already_counted: entries.filter((entry) => !entry.markedToday && answers.get(entry.id) === 'counted').map((entry) => entry.id),
     // The server refuses if it knows of a decrease that was not shown here.
-    debits: debits.map((debit) => debit.id)
+    debits: debits.map((debit) => debit.id),
+    // The same for doses of today: one marked or withdrawn since then may change the answers.
+    marks: taken.map(({ id, version }) => ({ id, version }))
   };
 }

@@ -10,7 +10,13 @@ import { countedAmount, debitProblem, spareAfter } from '../js/manual-debits.js'
 const id = (suffix) => `00000000-0000-4000-8000-${String(suffix).padStart(12, '0')}`;
 const alice = { id: id(1), personal_household_id: id(2), display_name: 'Synthetic Alice' };
 const bob = { id: id(3), personal_household_id: id(4), display_name: 'Synthetic Bob' };
-const json = (value, status = 200) => new Response(JSON.stringify(value), { status });
+const json = (value, status = 200) => {
+  const response = new Response(JSON.stringify(value), { status });
+  const read = response.json.bind(response);
+  // Reading a body takes turns of its own, so it is waited for like the request itself.
+  response.json = () => tracked(read);
+  return response;
+};
 const TODAY = '2026-03-10';
 
 const dose = (suffix, state, extra = {}) => ({
@@ -24,7 +30,7 @@ const plan = { id: id(50), item_id: id(60), display_name: 'Synthetic <b>stock</b
   starts_on: '2026-03-01', ends_on: null, zone: 'Asia/Bishkek', today: TODAY, visibility: 'private', own: true,
   editable: true, version: 4, slots: [] };
 
-// Work outside the event loop's own turn: requests to the scripted server and the digest of a copy.
+// Work outside the event loop's own turn: requests to the scripted server, their bodies and the digest of a copy.
 let running = 0;
 let started = 0;
 async function tracked(work) {
@@ -894,6 +900,28 @@ test('a decrease made while the form was open brings the questions back', async 
   assert.match(move.status(), /новое ручное списание/);
 });
 
+test('the transfer names the marks it was based on, and a changed one brings the questions back', async (t) => {
+  let marks = [{ id: id(90), version: 1, med_id: 'm1', local_day: TODAY, time: '19:59', quantity: '1' }];
+  const move = mover(t, { server(operation, body, calls) {
+    if (operation === 'status') return { ...nothingMoved, taken_today: marks };
+    if (calls.length > 2) return receiptOf(body);
+    marks = [{ ...marks[0], version: 3 }, { ...marks[0], id: id(91), time: '07:55' }];
+    throw new ApiError(409, 'marks_changed');
+  } });
+  await move.open();
+  await move.prepare();
+  await move.run('schedule-move-apply');
+  assert.deepEqual(move.calls.map(([operation]) => operation), ['status', 'transfer', 'status']);
+  assert.deepEqual(move.calls[1][1].marks, [{ id: id(90), version: 1 }]);
+  assert.match(move.form(), /19:59.*07:55/);
+  assert.match(move.status(), /изменилась отметка о сегодняшнем приёме/);
+  move.node('transfer-history').value = 'all';
+  move.node('transfer-consent').checked = true;
+  await move.run('schedule-move-apply');
+  assert.deepEqual(move.calls.at(-1)[1].marks, [{ id: id(90), version: 3 }, { id: id(91), version: 1 }]);
+  assert.notEqual(move.calls.at(-1)[1].command_id, move.calls[1][1].command_id);
+});
+
 test('a dose already marked in a server plan is named in the transfer form', async (t) => {
   const move = mover(t, { server: () => ({ ...nothingMoved, taken_today: [{ med_id: 'm1', time: '08:10', quantity: '1' }] }) });
   await move.open();
@@ -1368,7 +1396,7 @@ test('the texts name the way out', async (t) => {
   sheet.answer(web, id(70), 'same');
   assert.match(sheet.batches.innerHTML, /name="batch"/);
   const pair = [{ id: 'x', batch_id: 'a' }, { id: 'y', batch_id: 'b' }];
-  assert.match(debitProblem(pair, new Map([['x', 'same'], ['y', 'same']]), 'a'), /верните в её карточке/);
+  assert.match(debitProblem(pair, new Map([['x', 'same'], ['y', 'same']]), 'a'), /не отмечайте приём: запас уже уменьшен/);
 });
 
 test('a form closed with a hidden tab is explained once the page is back', async (t) => {
