@@ -1061,6 +1061,7 @@ function openAddPlace(place = null) {
     ${sheetHead(place ? 'Изменить место' : 'Новое место', 'Где хранятся лекарства?')}
     <form id="place-form" novalidate>
       <input type="hidden" name="placeId" value="${E(place?.id || '')}">
+      <input type="hidden" name="placeVersion" value="${E(place?.version ?? '')}">
       <label class="field" style="margin-top:0">
         <span class="field__label">Название места</span>
         <input id="place-name" name="name" type="text" value="${E(place?.name || '')}" placeholder="Например, Рабочий стол" maxlength="40" autocomplete="off">
@@ -1088,8 +1089,8 @@ function savePlace() {
     return;
   }
   if (web?.user) {
-    const place = user.places.find((item) => item.id === placeId);
-    if (placeId && !place) return;
+    // The version of the name in the form: the list behind it may have been updated since.
+    const place = placeId ? { id: placeId, version: Number(form.elements.placeVersion.value) } : null;
     return web.savePlace(name, place, error);
   }
   local.upsertPlace(user, name, placeId);

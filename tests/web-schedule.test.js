@@ -24,6 +24,32 @@ const plan = { id: id(50), item_id: id(60), display_name: 'Synthetic <b>stock</b
   starts_on: '2026-03-01', ends_on: null, zone: 'Asia/Bishkek', today: TODAY, visibility: 'private', own: true,
   editable: true, version: 4, slots: [] };
 
+// Work outside the event loop's own turn: requests to the scripted server and the digest of a copy.
+let running = 0;
+let started = 0;
+async function tracked(work) {
+  running++;
+  started++;
+  try {
+    return await work();
+  } finally {
+    running--;
+  }
+}
+const hash = crypto.subtle.digest.bind(crypto.subtle);
+crypto.subtle.digest = (...input) => tracked(() => hash(...input));
+
+/** Waits for the work itself, not for a number of milliseconds that a busy computer may exceed. */
+async function settled() {
+  const limit = performance.now() + 20000;
+  for (let quiet = 0; quiet < 5;) {
+    assert.ok(performance.now() < limit, 'a request has never been answered');
+    const before = started;
+    await new Promise((resolve) => setImmediate(resolve));
+    quiet = running || started !== before ? 0 : quiet + 1;
+  }
+}
+
 function pendingStore() {
   const values = new Map();
   return {
@@ -33,19 +59,23 @@ function pendingStore() {
   };
 }
 
-function workspace(t, { respond, doses = [], plans = [plan], scheduleStatus = 200, mode = 'on', events, debits = [], batches = [] }) {
+function workspace(t, { respond, doses = [], plans = [plan], scheduleStatus = 200, mode = 'on', events, debits = [], batches = [], places = [] }) {
   const original = { document: globalThis.document, channel: globalThis.BroadcastChannel };
   const nodes = new Map();
-  globalThis.document = { querySelector: (selector) => nodes.get(selector) ?? {} };
+  const listeners = {};
+  globalThis.addEventListener = (name, listener) => { listeners[name] = listener; };
+  t.after(() => { delete globalThis.addEventListener; });
+  globalThis.document = { querySelector: (selector) => nodes.has(selector) ? nodes.get(selector) : {} };
   globalThis.BroadcastChannel = undefined;
   t.after(() => { globalThis.document = original.document; globalThis.BroadcastChannel = original.channel; });
   const state = { profile: alice, posts: [], sheet: '', shown: '', doses, plans, scheduleStatus, mode, loads: 0,
-    debits, asked: [], toasts: [], closed: 0, offline: false };
+    debits, asked: [], toasts: [], closed: 0, offline: false, batches, broken: null };
   const store = pendingStore();
   let serial = 900;
-  const api = createServerAdapter({ store, uuid: () => id(serial++), async fetcher(url, { method, body }) {
+  const api = createServerAdapter({ store, uuid: () => id(serial++), fetcher: (url, { method, body }) => tracked(async () => {
     const path = new URL(url, 'https://timed.test');
     if (state.offline) throw new Error('offline');
+    if (state.broken && path.pathname.endsWith(state.broken)) return json({ detail: 'down' }, 503);
     if (url === '/v1/me') return state.profile ? json(state.profile) : json({ detail: 'Authentication required' }, 401);
     if (method === 'POST') {
       const command = JSON.parse(body);
@@ -66,12 +96,13 @@ function workspace(t, { respond, doses = [], plans = [plan], scheduleStatus = 20
       state.asked.push([path.searchParams.get('slot_id'), path.searchParams.get('local_day')]);
       return state.debits ? json({ items: state.debits }) : json({ detail: 'down' }, 500);
     }
-    if (path.pathname.endsWith('/batches')) return json({ items: batches });
+    if (path.pathname.endsWith('/batches')) return json({ items: state.batches });
+    if (path.pathname.endsWith('/places')) return json({ items: places });
     if (path.pathname.endsWith('/items')) return json({ items: [{ id: id(60), display_name: 'Synthetic', unit: 'pack', balance: '5', version: 1 }] });
     if (path.pathname.endsWith('/inventory-units')) return json([]);
     if (path.pathname.endsWith('/cabinets')) return json({ items: [{ id: id(6), name: 'Synthetic cabinet' }] });
     return json({ items: [] });
-  } });
+  }) });
   const web = createWebInventory({
     api, store: { getItem: () => 'server', setItem() {} },
     ui: {
@@ -82,10 +113,9 @@ function workspace(t, { respond, doses = [], plans = [plan], scheduleStatus = 20
       toast: (text) => { state.toasts.push(text); }, hidePrivate() {}, inert() {}
     }
   });
-  return { web, state, store, nodes };
+  return { web, state, store, nodes, online: async () => { listeners.online(); await settled(); } };
 }
 
-const settled = () => new Promise((resolve) => setTimeout(resolve, 20));
 const applied = (body) => json({ command_id: body.command_id, entity_id: body.entity_id, status: 'applied' });
 
 test('today shows four distinct states and escapes names', async (t) => {
@@ -954,4 +984,403 @@ test('the transfer form says what cannot be moved later and which marks stay beh
   await move.prepare();
   assert.match(move.form(), /переносится один раз/);
   assert.match(move.form(), /с будущей датой: 1/);
+});
+
+// A page that stays open while the data behind it changes.
+
+const refusedWith = (reason) => (body) => json({ command_id: body.command_id, entity_id: body.entity_id, status: 'conflict', reason }, 409);
+
+for (const [name, lose, restore] of [
+  ['one failed request', (state) => { state.broken = '/batches'; }, (state) => { state.broken = null; }],
+  ['a lost connection', (state) => { state.offline = true; }, (state) => { state.offline = false; }]
+]) test(`a refusal followed by ${name} keeps the form, its answers and the cabinet`, async (t) => {
+  let answer = 'refuse';
+  const { state, web, sheet, store, send } = await openedDose(t, { debits: [byHand(70, '1')], respond(body, _resolve, current) {
+    if (answer !== 'refuse') return applied(body);
+    current.debits = [byHand(70, '1'), byHand(72, '1')];
+    lose(current);
+    return refusedWith('manual_debits_changed')(body);
+  } });
+  sheet.answer(web, id(70), 'separate');
+  const shown = state.sheet;
+  await send();
+  assert.deepEqual([web.mode, state.sheet, state.closed], ['server', shown, 0], 'nothing on the screen disappears');
+  assert.match(sheet.error.textContent, /отметка не сохранена/, 'the refusal stays readable');
+  assert.match(sheet.debits.innerHTML, /value="separate" selected/);
+  assert.match(state.shown, /Нет связи с сервером/, 'the data behind the form is marked as old');
+  assert.equal(store.values.size, 0, 'the refused command is settled');
+  // Without the connection nothing is sent and nothing is lost.
+  await send();
+  assert.equal(state.posts.length, 1);
+  assert.equal(state.sheet, shown);
+  restore(state);
+  answer = 'apply';
+  web.action('schedule-debits', {});
+  await settled();
+  sheet.answer(web, id(72), 'separate');
+  await send();
+  assert.deepEqual(state.posts[1].command.manual_debits, [{ id: id(70), answer: 'separate' }, { id: id(72), answer: 'separate' }]);
+});
+
+test('an expired session after a refusal still closes everything', async (t) => {
+  const { state, web, send } = await openedDose(t, { respond(body, _resolve, current) {
+    current.profile = null;
+    return refusedWith('manual_debits_changed')(body);
+  } });
+  await send();
+  assert.deepEqual([web.mode, state.sheet, state.shown], ['entry', '', '']);
+});
+
+const shelves = [{ id: id(7), name: 'Synthetic shelf', version: 1 }, { id: id(8), name: 'Synthetic drawer', version: 1 }];
+
+function batchForm({ place, precision = 'unknown', expiry = '' }) {
+  const error = { textContent: '', isConnected: true };
+  return { error, id: 'server-batch-form', dataset: { batch: id(80) }, querySelector: () => error,
+    elements: { precision: { value: precision }, expiry: { value: expiry }, place: { value: place } } };
+}
+
+test('a decrease from an open card carries the version that the card shows', async (t) => {
+  const { web, state } = workspace(t, { respond: refusedWith('stale_version'), batches: [batch(80, '20')], places: shelves });
+  await web.refreshCutover();
+  web.openBatch(web.user.meds[0]);
+  assert.match(state.sheet, /<b>20<\/b>/);
+  // Another device marks a dose, and the page updates itself behind the card.
+  state.batches = [batch(80, '19', { version: 2 })];
+  await web.refreshSchedule();
+  assert.equal(web.user.meds[0].version, 2);
+  web.stock(id(80), 'stock.debit', 1);
+  await settled();
+  assert.equal(state.posts[0].command.base_version, 1, 'the server has to notice the change');
+  assert.match(web.banner(), /Данные уже изменились/);
+  // The card opened again shows the new balance and may change it.
+  web.openBatch(web.user.meds[0]);
+  web.submit({ id: 'server-stock-form', dataset: { batch: id(80) }, querySelector: () => ({}),
+    elements: { operation: { value: 'stock.debit' }, quantity: { value: '2' } } });
+  await settled();
+  assert.deepEqual([state.posts[1].command.base_version, state.posts[1].command.quantity], [2, '2']);
+});
+
+test('changing only the expiry never takes back a place changed on another device', async (t) => {
+  const { web, state } = workspace(t, { respond: refusedWith('stale_version'), batches: [batch(80, '20')], places: shelves });
+  await web.refreshCutover();
+  web.openBatchForm(web.user.meds[0]);
+  state.batches = [batch(80, '20', { version: 2, place_id: id(8) })];
+  await web.refreshSchedule();
+  web.submit(batchForm({ place: id(7), precision: 'month', expiry: '2034-01' }));
+  await settled();
+  const { base_version: version, place_id: place, expiry } = state.posts[0].command;
+  assert.deepEqual([version, place, expiry], [1, undefined, { precision: 'month', value: '2034-01' }]);
+});
+
+test('a form that changes nothing sends nothing, whatever happened behind it', async (t) => {
+  const { web, state } = workspace(t, { respond: applied, batches: [batch(80, '20')], places: shelves });
+  await web.refreshCutover();
+  web.openBatchForm(web.user.meds[0]);
+  state.batches = [batch(80, '20', { version: 2, place_id: id(8) })];
+  await web.refreshSchedule();
+  web.submit(batchForm({ place: id(7) }));
+  await settled();
+  assert.deepEqual([state.posts.length, state.closed], [0, 1]);
+});
+
+test('a dose changed in an open form carries the version of the plan that the form shows', async (t) => {
+  const { web, state } = workspace(t, { respond: refusedWith('stale_version'), plans: [{ ...plan, slots: [slot(101, '08:00')] }] });
+  await web.refreshCutover();
+  web.action('schedule-dose-change', { id: id(50) });
+  const [, version] = /data-version="(\d+)"/.exec(state.sheet) ?? [];
+  state.plans = [{ ...plan, version: 5, slots: [slot(101, '08:00'), slot(102, '14:00')] }];
+  await web.refreshSchedule();
+  const form = planForm({ replaces: id(50), start: TODAY, times: [['08:00']] });
+  form.dataset.version = version;
+  web.submit(form);
+  await settled();
+  assert.deepEqual(state.posts[0].command.replaces, { plan_id: id(50), base_version: 4 });
+});
+
+test('a question about a plan that has changed meanwhile is asked again instead of being answered', async (t) => {
+  const old = { ...plan, slots: [slot(101, '08:00'), slot(102, '20:00')] };
+  const { web, state } = workspace(t, { respond: applied, plans: [old] });
+  const seen = () => /data-seen="([^"]+)"/.exec(state.sheet)?.[1];
+  await web.refreshCutover();
+  for (const [ask, confirm, fields] of [['schedule-end', 'schedule-end-confirm', { id: id(50) }],
+    ['schedule-slot-end', 'schedule-slot-end-confirm', { id: id(101), plan: id(50) }]]) {
+    state.plans = [old];
+    await web.refreshSchedule();
+    web.action(ask, fields);
+    const before = seen();
+    // A dose marked on another device moves the last day from yesterday to today.
+    state.plans = [{ ...old, earliest_end: TODAY, slots: [slot(101, '08:00', { earliest_end: TODAY }), slot(102, '20:00')] }];
+    await web.refreshSchedule();
+    const sent = state.posts.length;
+    web.action(confirm, { ...fields, seen: before });
+    await settled();
+    assert.equal(state.posts.length, sent, `${confirm} is not sent with a last day nobody has seen`);
+    assert.notEqual(seen(), before);
+    web.action(confirm, { ...fields, seen: seen() });
+    await settled();
+    assert.equal(state.posts.at(-1).command.last_day, TODAY);
+  }
+});
+
+const NO_DOSE_FORM = (state) => {
+  assert.ok(!/server-plan-form|08:00/.test(state.sheet), state.sheet);
+  assert.equal(state.posts.length, 0);
+};
+
+test('the dose of a course that ends today is never turned into a plan without an end', async (t) => {
+  const ending = { ...plan, ends_on: TODAY, earliest_end: TODAY, slots: [
+    slot(101, '10:00', { ends_on: TODAY, earliest_end: TODAY }), slot(102, '22:00', { ends_on: TODAY })] };
+  const { web, state } = workspace(t, { respond: applied, plans: [ending],
+    doses: [dose(1, 'taken', { local_time: '10:00' }), dose(2, 'unmarked', { local_time: '22:00' })] });
+  await web.refreshCutover();
+  web.action('schedule-dose-change', { id: id(50) });
+  NO_DOSE_FORM(state);
+  assert.match(state.sheet, /заканчивается/);
+  // Before the first mark of the day the dose can still change, within the same last day.
+  state.plans = [{ ...ending, earliest_end: null, slots: ending.slots.map((row) => ({ ...row, earliest_end: null })) }];
+  state.doses = [dose(1, 'unmarked'), dose(2, 'unmarked')];
+  await web.refreshSchedule();
+  web.action('schedule-dose-change', { id: id(50) });
+  assert.match(state.sheet, new RegExp(`name="start" value="${TODAY}"`));
+  assert.match(state.sheet, new RegExp(`name="end" value="${TODAY}"`));
+  assert.deepEqual([...state.sheet.matchAll(/name="time" value="([^"]+)"/g)].map(([, time]) => time), ['10:00', '22:00']);
+});
+
+test('a plan without times left offers no invented time for the new dose', async (t) => {
+  const { web, state } = workspace(t, { respond: applied, doses: [dose(1, 'taken')], plans: [{ ...plan, earliest_end: TODAY,
+    slots: [slot(101, '10:00', { ends_on: TODAY, earliest_end: TODAY })] }] });
+  await web.refreshCutover();
+  web.action('schedule-dose-change', { id: id(50) });
+  NO_DOSE_FORM(state);
+  web.action('schedule-dose-change', { id: id(51) });  // Ended meanwhile: neither a silent refusal nor an empty new plan.
+  NO_DOSE_FORM(state);
+});
+
+test('a new dose entered before midnight shows its new first day before it is sent', async (t) => {
+  const midnight = beforeMidnight(t);
+  const { web, state, nodes } = workspace(t, { respond: applied, plans: [{ ...plan, slots: [slot(101, '08:00')] }] });
+  await web.refreshCutover();
+  const form = planForm({ replaces: id(50), start: TODAY, times: [['08:00']] });
+  form.dataset.today = TODAY;
+  const from = { textContent: '' };
+  nodes.set('#server-plan-from', from);
+  midnight();
+  state.plans = [{ ...plan, today: '2026-03-11', slots: [slot(101, '08:00')] }];
+  web.submit(form);
+  await settled();
+  assert.equal(state.posts.length, 0);
+  // The day cannot be edited in this form, so the form moves it and says so.
+  assert.equal(form.elements.start.value, '2026-03-11');
+  assert.match(form.error.textContent, /будет действовать с 11/);
+  assert.match(from.textContent, /11/);
+  web.submit(form);
+  await settled();
+  assert.equal(state.posts[0].command.starts_on, '2026-03-11');
+});
+
+test('a new dose that begins later anyway is not asked about at midnight', async (t) => {
+  const midnight = beforeMidnight(t);
+  const marked = { ...plan, earliest_end: TODAY, slots: [slot(101, '08:00', { earliest_end: TODAY })] };
+  const { web, state } = workspace(t, { respond: applied, plans: [marked], doses: [dose(1, 'taken')] });
+  await web.refreshCutover();
+  const form = planForm({ replaces: id(50), start: '2026-03-11', times: [['08:00']] });
+  form.dataset.today = TODAY;
+  midnight();
+  state.plans = [{ ...marked, today: '2026-03-11' }];
+  state.doses = [];
+  web.submit(form);
+  await settled();
+  assert.equal(state.posts[0].command.starts_on, '2026-03-11');
+});
+
+test('forms and questions about a plan that has ended say so instead of doing nothing', async (t) => {
+  const { web, state } = workspace(t, { respond: applied, plans: [{ ...plan, slots: [slot(101, '08:00'), slot(102, '20:00')] }] });
+  await web.refreshCutover();
+  state.plans = [];
+  await web.refreshSchedule();
+  const dosage = planForm({ replaces: id(50), start: TODAY, times: [['08:00']] });
+  const time = slotForm('21:00', TODAY);
+  for (const form of [dosage, time]) {
+    web.submit(form);
+    assert.match(form.error.textContent, /уже завершён или удалён/);
+  }
+  for (const action of ['schedule-plan', 'schedule-dose-change', 'schedule-end', 'schedule-end-confirm', 'schedule-share', 'schedule-share-confirm', 'schedule-hide']) {
+    state.toasts.length = 0;
+    web.action(action, { id: id(50) });
+    assert.match(state.toasts.join(), /уже завершён или удалён/, action);
+  }
+  for (const action of ['schedule-slot-end', 'schedule-slot-end-confirm']) {
+    state.toasts.length = 0;
+    web.action(action, { id: id(101), plan: id(50) });
+    assert.match(state.toasts.join(), /уже завершён или удалён/, action);
+  }
+  await settled();
+  assert.deepEqual([state.posts.length, state.sheet], [0, '']);
+});
+
+test('the same time may pause and come back, and only a real repetition is refused', async (t) => {
+  const { web, state } = workspace(t, { respond: applied, plans: [{ ...plan, slots: [
+    slot(101, '12:00', { ends_on: '2026-03-12' }), slot(102, '12:00', { starts_on: '2026-03-15', added_on: '2026-03-15' })] }] });
+  await web.refreshCutover();
+  web.action('schedule-dose-change', { id: id(50) });
+  const times = [...state.sheet.matchAll(/data-first="([^"]*)" data-last="([^"]*)"/g)].map(([, first, last]) => ['12:00', '', first, last]);
+  assert.deepEqual(times, [['12:00', '', '', '2026-03-12'], ['12:00', '', '2026-03-15', '']]);
+  web.submit(planForm({ replaces: id(50), start: TODAY, times }));
+  await settled();
+  assert.deepEqual(state.posts[0].command.slots.map((row) => [row.local_time, row.starts_on, row.ends_on]),
+    [['12:00', undefined, '2026-03-12'], ['12:00', '2026-03-15', undefined]]);
+  for (const repeated of [[['12:00'], ['12:00']], [['12:00', '', '', '2026-03-15'], ['12:00', '', '2026-03-15', '']]]) {
+    const form = planForm({ replaces: id(50), start: TODAY, times: repeated });
+    web.submit(form);
+    await settled();
+    assert.match(form.error.textContent, /12:00 повторяется в одни и те же дни/);
+  }
+  assert.equal(state.posts.length, 1);
+});
+
+// What the review found without a test.
+
+test('the page updates as soon as the connection returns, without waiting for the next attempt', async (t) => {
+  const midnight = beforeMidnight(t);
+  const { web, state, online } = workspace(t, { respond: applied, doses: [dose(1, 'unmarked')] });
+  await web.refreshCutover();
+  midnight();
+  state.offline = true;
+  await minute(web);
+  assert.match(state.shown, /Нет связи/);
+  state.offline = false;
+  state.plans = [{ ...plan, today: '2026-03-11' }];
+  await minute(web);
+  assert.match(state.shown, /Нет связи/, 'the next attempt is not due yet');
+  await online();
+  assert.ok(!/Нет связи/.test(state.shown));
+});
+
+test('nothing is updated in the background while a command waits for its answer', async (t) => {
+  const midnight = beforeMidnight(t);
+  let answer;
+  const { web, state } = workspace(t, { doses: [dose(1, 'unmarked')],
+    respond: (body) => new Promise((resolve) => { answer = () => resolve(applied(body)); }) });
+  await web.refreshCutover();
+  web.action('schedule-miss', { id: id(1) });
+  const until = async (ready) => { while (!ready()) await new Promise((resolve) => setImmediate(resolve)); };
+  await until(() => answer);
+  t.after(() => answer());
+  const loads = state.loads;
+  midnight();
+  web.freshen({ now: true });
+  for (let turn = 0; turn < 20; turn++) await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(state.loads, loads);
+  answer();
+  await settled();
+  assert.ok(state.loads > loads, 'the answer itself brings the update');
+});
+
+test('an action chosen on an old page is not sent when the update fails', async (t) => {
+  const midnight = beforeMidnight(t);
+  const { web, state } = workspace(t, { respond: applied, doses: [dose(1, 'unmarked')] });
+  await web.refreshCutover();
+  midnight();
+  // Reading fails while writing would still work.
+  state.scheduleStatus = 503;
+  for (const [action, data] of [['schedule-miss', { id: id(1) }], ['schedule-hide', { id: id(50) }], ['schedule-end-confirm', { id: id(50) }]]) {
+    web.action(action, data);
+    await settled();
+  }
+  assert.equal(state.posts.length, 0);
+  assert.match(state.toasts.join(), /Изменения не отправлены/);
+});
+
+test('a device clock ahead of the server is checked again later and never announces a new day', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: MIDNIGHT });
+  const { web, state } = workspace(t, { respond: applied, doses: [dose(1, 'unmarked')] });
+  await web.refreshCutover();
+  const loads = state.loads;
+  await minute(web);
+  assert.equal(state.loads, loads + 1);
+  await minute(web);
+  assert.equal(state.loads, loads + 1, 'not every minute');
+  assert.deepEqual(state.toasts, []);
+  t.mock.timers.setTime(MIDNIGHT + 10 * 60000);
+  state.plans = [{ ...plan, today: '2026-03-11' }];
+  state.doses = [];
+  await minute(web);
+  assert.equal(state.toasts.filter((text) => /Начался новый день/.test(text)).length, 1);
+});
+
+test('an open batch reminds of a dose taken today', async (t) => {
+  const { web, state } = workspace(t, { respond: applied, batches: [batch(80, '5')], places: shelves,
+    doses: [dose(1, 'taken'), dose(2, 'taken', { own: false }), dose(3, 'unmarked')] });
+  await web.refreshCutover();
+  web.openBatch(web.user.meds[0]);
+  assert.match(state.sheet, /Сегодня уже списан ваш приём: 01:00 — 1\.5 уп\.\./);
+});
+
+test('a confirmation of one split does not cover another amount', async (t) => {
+  const { web, sheet } = await openedDose(t, { debits: [byHand(70, '3'), byHand(71, '1')] });
+  sheet.answer(web, id(70), 'same');
+  sheet.checks.partial.checked = true;
+  sheet.answer(web, id(71), 'same');
+  assert.match(sheet.text.textContent, /остальные 3 уп\./);
+  assert.equal(sheet.checks.partial.checked, false);
+});
+
+test('a dose known only to the server brings the confirmation of an extra dose into the open form', async (t) => {
+  let known = true;
+  const { web, state } = workspace(t, { plans: [{ ...plan, slots: [slot(101, '08:00')] }],
+    respond: (body) => known ? refusedWith('dose_marked_today')(body) : applied(body) });
+  await web.refreshCutover();
+  const form = slotForm('21:00', TODAY);
+  web.submit(form);
+  await settled();
+  assert.equal(state.closed, 0);
+  assert.match(form.error.textContent, /уже отмечена/);
+  known = false;
+  web.submit(form);
+  await settled();
+  assert.equal(state.posts.length, 1, 'the confirmation is required first');
+  form.elements.extra.checked = true;
+  web.submit(form);
+  await settled();
+  assert.equal(state.posts[1].command.additional_dose, true);
+});
+
+test('a time that began tomorrow and now begins today needs a confirmation after the dose', async (t) => {
+  const { web, state } = workspace(t, { respond: applied, doses: [dose(1, 'taken')], plans: [{ ...plan, slots: [
+    slot(101, '08:00'), slot(102, '12:00', { starts_on: '2026-03-11', added_on: '2026-03-11' })] }] });
+  await web.refreshCutover();
+  const hasty = planForm({ replaces: id(50), start: TODAY, times: [['08:00'], ['12:00']] });
+  web.submit(hasty);
+  await settled();
+  assert.equal(state.posts.length, 0);
+  assert.match(hasty.error.textContent, /уже отмечена/);
+  web.submit(planForm({ replaces: id(50), start: TODAY, times: [['08:00'], ['12:00', '', '2026-03-11']] }));
+  await settled();
+  assert.equal(state.posts[0].command.additional_dose, undefined);
+});
+
+test('the texts name the way out', async (t) => {
+  // The last unit is already decreased by hand: the answer helps, a purchase does not.
+  const { web, sheet } = await openedDose(t, { batches: [batch(80, '0')], debits: [byHand(70, '1')] });
+  assert.match(sheet.batches.innerHTML, /ответьте на вопрос выше/);
+  sheet.answer(web, id(70), 'separate');
+  assert.match(sheet.batches.innerHTML, /целую дозу\. Пополните запас/);
+  sheet.answer(web, id(70), 'same');
+  assert.match(sheet.batches.innerHTML, /name="batch"/);
+  const pair = [{ id: 'x', batch_id: 'a' }, { id: 'y', batch_id: 'b' }];
+  assert.match(debitProblem(pair, new Map([['x', 'same'], ['y', 'same']]), 'a'), /верните в её карточке/);
+});
+
+test('a form closed with a hidden tab is explained once the page is back', async (t) => {
+  const { web, state, nodes } = workspace(t, { respond: applied });
+  await web.refreshCutover();
+  for (const [form, expected] of [[{}, 1], [null, 0]]) {
+    nodes.set('#sheet-root form', form);
+    state.toasts.length = 0;
+    web.visibility(true);
+    assert.equal(state.sheet, '');
+    web.visibility(false);
+    await settled();
+    assert.equal(state.toasts.filter((text) => /Форма закрыта, пока вкладка была скрыта/.test(text)).length, expected);
+  }
 });

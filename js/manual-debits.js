@@ -30,6 +30,7 @@ export function debitProblem(debits, answers, batchId) {
     return 'Ответьте по каждому ручному списанию: одна доза не должна уменьшить запас дважды.';
   }
   const same = debits.filter((row) => answers.get(row.id) === 'same');
-  if (new Set(same.map((row) => row.batch_id)).size > 1) return 'Одну дозу можно засчитать только из одной партии.';
+  if (new Set(same.map((row) => row.batch_id)).size > 1) return `Одну дозу можно засчитать только из одной партии. Списанное из другой
+    верните в её карточке, а здесь выберите для него «Нет, это другое списание».`;
   return same.length && same[0].batch_id !== batchId ? 'Выберите партию, из которой доза уже списана.' : '';
 }
