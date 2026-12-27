@@ -15,17 +15,21 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 TESTED = frozenset({
-    "8d3aaf163f6c01ec775ed841d56e72ff40080099ec30595ac65785e78e0dae6f",  # 0009_schedule
+    "2d92797997d243c85cdb297533f3dc4a9d13a1fab51f8fa344ca924af76ac001",  # 0009_schedule
 })
 # Reading the catalog takes tens of milliseconds, so writes rely on a fresh confirmation.
 # Readiness never does. A failed statement still rolls back its whole transaction.
 CONFIRMED_SECONDS = 10
 
-# Every line describes one object of the schemas that hold accounts, stock and history.
+# Every line describes one object of the schemas that hold accounts, stock and history, or of the catalog in use.
 _OBJECTS = text(r"""
     WITH spaces AS (SELECT oid, nspname FROM pg_namespace WHERE nspname IN ('app', 'auth', 'sync')),
-    tables AS (SELECT c.oid, s.nspname, c.relname, c.relkind, c.relrowsecurity, c.relforcerowsecurity
-               FROM pg_class c JOIN spaces s ON s.oid = c.relnamespace WHERE c.relkind IN ('r', 'p', 'v', 'm', 'S'))
+    -- Units and packages are read from the medicine catalog. Its closed tables are not described here.
+    tables AS (SELECT c.oid, n.nspname, c.relname, c.relkind, c.relrowsecurity, c.relforcerowsecurity
+               FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+               WHERE c.relkind IN ('r', 'p', 'v', 'm', 'S') AND (n.oid IN (SELECT oid FROM spaces)
+                 OR (n.nspname = 'catalog' AND c.relkind <> 'S' AND (has_any_column_privilege(c.oid, 'SELECT, INSERT, UPDATE')
+                   OR has_table_privilege(c.oid, 'DELETE, TRUNCATE')))))
     SELECT line FROM (
         SELECT concat_ws('|', 'table', nspname, relname, relkind, relrowsecurity, relforcerowsecurity,
             CASE WHEN relkind = 'S' THEN has_sequence_privilege(oid, 'USAGE')::text ELSE concat_ws(',',
@@ -33,6 +37,8 @@ _OBJECTS = text(r"""
                 has_table_privilege(oid, 'UPDATE'), has_table_privilege(oid, 'DELETE'),
                 has_table_privilege(oid, 'TRUNCATE')) END) AS line
         FROM tables
+        UNION ALL
+        SELECT concat_ws('|', 'view', nspname, relname, pg_get_viewdef(oid)) FROM tables WHERE relkind IN ('v', 'm')
         UNION ALL
         SELECT concat_ws('|', 'column', t.nspname, t.relname, a.attname, format_type(a.atttypid, a.atttypmod),
             a.attnotnull, a.attidentity, a.attgenerated, coalesce(pg_get_expr(d.adbin, d.adrelid), '-'),
@@ -64,13 +70,6 @@ _OBJECTS = text(r"""
         UNION ALL
         SELECT concat_ws('|', 'schema', nspname, has_schema_privilege(oid, 'USAGE'), has_schema_privilege(oid, 'CREATE'))
         FROM pg_namespace WHERE nspname IN ('app', 'auth', 'sync', 'catalog')
-        UNION ALL
-        -- Units and packages are read from the medicine catalog. Its other tables are closed and not described here.
-        SELECT concat_ws('|', 'catalog', c.relname, has_table_privilege(c.oid, 'SELECT'),
-            has_any_column_privilege(c.oid, 'INSERT, UPDATE'), has_table_privilege(c.oid, 'DELETE, TRUNCATE'))
-        FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace AND n.nspname = 'catalog'
-        WHERE c.relkind IN ('r', 'p', 'v', 'm') AND (has_any_column_privilege(c.oid, 'SELECT, INSERT, UPDATE')
-            OR has_table_privilege(c.oid, 'DELETE, TRUNCATE'))
     ) objects ORDER BY line COLLATE "C"
 """)
 

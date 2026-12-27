@@ -237,12 +237,16 @@ def manual_debits(request: Request, response: Response, household_id: UUID, cabi
         scope = {"household": household_id, "cabinet": cabinet_id, "slot": slot_id}
         require_cabinet(session, household_id, cabinet_id)
         slot = session.execute(text(f"""
-            SELECT p.item_id, p.zone, s.local_time FROM {OWN_SLOTS} AND s.id = :slot
+            SELECT p.item_id, p.zone, s.local_time, {FIRST_DAY} AS first_day, {LAST_DAY} AS last_day
+            FROM {OWN_SLOTS} AND s.id = :slot
         """), scope).one_or_none()
         if slot is None:
             raise _not_found()
-        if abs(local_day - today(ZoneInfo(slot.zone))) > START_WINDOW:
-            raise HTTPException(422, "Request a day within a year", headers=_NO_STORE)
+        # The same days that can be marked, however long ago they were.
+        if local_day < slot.first_day or (slot.last_day is not None and local_day > slot.last_day):
+            raise HTTPException(422, "day_outside_plan", headers=_NO_STORE)
+        if local_day > today(ZoneInfo(slot.zone)) + START_WINDOW:
+            raise HTTPException(422, "future_day", headers=_NO_STORE)
         rows = open_debits(session, scope, slot, local_day)
     response.headers.update(_NO_STORE)
     return ManualDebits(items=[ManualDebit.model_validate(row, from_attributes=True) for row in rows])

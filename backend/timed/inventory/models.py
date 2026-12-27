@@ -161,6 +161,8 @@ class ChangeStock(CommandBase):
 
 
 CalendarDate = Annotated[date, BeforeValidator(iso_date)]
+# How many decreases made by hand one command can explain.
+MAX_ANSWERS = 1000
 ClockTime = Annotated[str, StringConstraints(strict=True, pattern=r"^([01][0-9]|2[0-3]):[0-5][0-9]$")]
 ZoneName = Annotated[str, StringConstraints(strict=True, pattern=r"^[A-Za-z][A-Za-z0-9_+/-]{0,63}$")]
 Dose = Annotated[Quantity, AfterValidator(positive)]
@@ -246,18 +248,23 @@ class SharePlan(ScheduleCommand):
     visibility: Visibility
 
 
-class AddSlot(ScheduleCommand):
+class AddSlot(ScheduleCommand, LaterFields):
+    later = ("plan_version",)
     kind: Literal["slot.add"]
     plan_id: UUID
+    # The plan as it was shown: its other times are what the user has judged the new one by.
+    plan_version: Version | None = None
     local_time: ClockTime
     starts_on: CalendarDate
     remind_before_min: ReminderLead | None = None
     additional_dose: AdditionalDose = False
 
 
-class EndSlot(ScheduleCommand):
+class EndSlot(ScheduleCommand, LaterFields):
+    later = ("plan_version",)
     kind: Literal["slot.end"]
     base_version: Version
+    plan_version: Version | None = None
     last_day: CalendarDate
 
 
@@ -281,13 +288,15 @@ class ManualDebit(Input):
 
 
 class TakeIntake(MarkIntake, LaterFields):
-    later = ("manual_debits", "confirm_partial")
+    later = ("manual_debits", "confirm_partial", "confirmed_expiry")
     kind: Literal["intake.take"]
     batch_id: UUID
     taken_at: UTCInstant | None = None
     confirm_expired: Annotated[bool, Field(strict=True)] = False
+    # The expiry that was on the screen: a date corrected since then needs a new confirmation.
+    confirmed_expiry: CalendarDate | None = None
     # Missing means that the client has shown none.
-    manual_debits: list[ManualDebit] | None = Field(default=None, max_length=1000)
+    manual_debits: list[ManualDebit] | None = Field(default=None, max_length=MAX_ANSWERS)
     # The user has seen that the decreases answered as "same" do not add up to exactly one dose.
     confirm_partial: Annotated[bool, Field(strict=True)] = False
 

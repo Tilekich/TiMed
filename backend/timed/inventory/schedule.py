@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 
 from timed.inventory.changes import CommandFailure, add_movement, expect, set_expected
 from timed.inventory.models import (
-    AddSlot, CreatePlan, EndPlan, EndSlot, MarkIntake, NewSlot, RemindSlot, ScheduleCommand, SharePlan,
+    MAX_ANSWERS, AddSlot, CreatePlan, EndPlan, EndSlot, MarkIntake, NewSlot, RemindSlot, ScheduleCommand, SharePlan,
     TakeIntake, UndoIntake,
 )
 
@@ -26,6 +26,8 @@ ERROR_STATUS = {
     "schedule_read_only": 409,
     "dose_marked_today": 409,
     "manual_debits_changed": 409,
+    "manual_debits_limit": 409,
+    "slot_days_changed": 409,
     "debit_not_countable": 409,
     "partial_count_unconfirmed": 409,
     "day_outside_plan": 422,
@@ -43,8 +45,9 @@ EARLY_DEBIT = timedelta(hours=6)
 # greatest/least ignore NULL: a time without its own dates follows its plan.
 FIRST_DAY = "greatest(p.starts_on, s.starts_on)"
 LAST_DAY = "least(p.ends_on, s.ends_on)"
-# The locale of the database may leave Cyrillic letters as they are, so the comparison names its own rules.
-MEDICINE_NAME = "lower(regexp_replace(btrim(i.display_name COLLATE pg_c_utf8), '\\s+', ' ', 'g'))"
+# The locale of the database may leave Cyrillic letters as they are, so the comparison names its own rules. One
+# letter can be stored in several ways ("Ё" or "Е" with two dots), and lower case has two forms of a Greek sigma.
+MEDICINE_NAME = """upper(regexp_replace(btrim(normalize(i.display_name, NFKC) COLLATE pg_c_utf8), '\\s+', ' ', 'g'))"""
 OWN_SLOTS = """
     app.slots s JOIN app.plans p ON p.household_id = s.household_id AND p.id = s.plan_id
     WHERE p.household_id = :household AND p.for_account = app.actor()
@@ -81,14 +84,15 @@ def open_debits(session: Session, scope: dict, slot, local_day: date):
 
     The days are counted from the dose, so midnight changes nothing. Another item with the same name and a
     comparable unit is only a hint: it is never treated as the same medicine. Row security hides reversals made
-    by other members, so nothing here depends on their private intakes.
+    by other members, so nothing here depends on their private intakes. The item itself is found without its name
+    and unit, and a unit that cannot be read counts as comparable: missing data may add a question, never lose one.
     """
     zone = ZoneInfo(slot.zone)
     since = min(due_at(local_day, time(), zone), due_at(local_day, slot.local_time, zone) - EARLY_DEBIT)
     return session.execute(text(f"""
         WITH medicine AS (
             SELECT i.id, u.dimension, {MEDICINE_NAME} AS name
-            FROM app.items i JOIN catalog.units u ON u.code = i.unit
+            FROM app.items i LEFT JOIN catalog.units u ON u.code = i.unit
             WHERE i.household_id = :household AND i.id = :item
         )
         SELECT m.id, m.batch_id, i.display_name, i.unit, -m.delta AS quantity, m.occurred_at,
@@ -98,10 +102,10 @@ def open_debits(session: Session, scope: dict, slot, local_day: date):
                  AND EXISTS (SELECT FROM app.households h WHERE h.id = :household AND h.personal_owner = app.actor())
                  AS countable
         FROM medicine x JOIN app.items i ON i.household_id = :household
-        JOIN catalog.units u ON u.code = i.unit AND u.dimension = x.dimension
+        LEFT JOIN catalog.units u ON u.code = i.unit
         JOIN app.batches b ON b.household_id = i.household_id AND b.item_id = i.id
         JOIN app.movements m ON m.household_id = b.household_id AND m.batch_id = b.id
-        WHERE (i.id = x.id OR {MEDICINE_NAME} = x.name)
+        WHERE (i.id = x.id OR ({MEDICINE_NAME} = x.name AND coalesce(u.dimension = x.dimension, true)))
           AND m.kind = 'adjust' AND m.delta < 0 AND m.occurred_at >= :since
           AND NOT EXISTS (SELECT FROM app.movements r WHERE r.reverses = m.id)
         ORDER BY m.occurred_at, m.id
@@ -112,6 +116,9 @@ def _counted_debits(session: Session, scope: dict, slot, command: TakeIntake, ve
     """The decreases this dose replaces. Judged again under the lock, whatever the client has seen."""
     answers = {row.id: row.answer for row in command.manual_debits or []}
     found = open_debits(session, scope, slot, command.local_day)
+    if len(found) > MAX_ANSWERS:
+        # No list of answers could be complete, so asking for them again would never end.
+        raise CommandFailure("manual_debits_limit", version)
     same = {key for key, answer in answers.items() if answer == "same"}
     if any(row.id not in answers for row in found) or not same <= {row.id for row in found}:
         raise CommandFailure("manual_debits_changed", version)
@@ -237,16 +244,25 @@ def _check_start(starts_on: date, zone: ZoneInfo) -> None:
         raise CommandFailure("day_outside_plan")
 
 
+def taken_today(session: Session, household_id: UUID, items: list[UUID], zone: ZoneInfo) -> list:
+    """The user's own doses of today, by the date in this zone and by the date in the zone of their plan."""
+    return session.execute(text(f"""
+        SELECT x.id, x.version, p.item_id, x.local_day, coalesce(x.quantity, p.dose) AS quantity,
+               coalesce(x.local_time, s.local_time) AS local_time
+        FROM (SELECT id, slot_id, version, local_day, NULL::numeric AS quantity, NULL::time AS local_time
+              FROM app.occurrences WHERE household_id = :household AND state = 'taken'
+              UNION ALL
+              SELECT id, slot_id, 0, local_day, quantity, local_time
+              FROM app.prior_intakes WHERE household_id = :household) x, {OWN_SLOTS}
+          AND s.id = x.slot_id AND p.item_id = ANY(:items)
+          AND x.local_day IN (:day, CAST(CAST(:now AS timestamptz) AT TIME ZONE p.zone AS date))
+        ORDER BY 4, 6, 1
+    """), {"household": household_id, "items": items, "day": today(zone), "now": now()}).all()
+
+
 def _check_extra_dose(session: Session, scope: dict, item_id: UUID, starts_on: date, zone: ZoneInfo) -> None:
     """Moving a time after the dose was taken must not ask for that dose again today."""
-    day = today(zone)
-    if starts_on <= day and session.scalar(text(f"""
-        SELECT EXISTS (SELECT FROM {OWN_SLOTS} AND p.item_id = :item AND (
-            EXISTS (SELECT FROM app.occurrences o WHERE o.slot_id = s.id AND o.state = 'taken'
-                AND o.local_day IN (:day, CAST(CAST(:now AS timestamptz) AT TIME ZONE p.zone AS date)))
-            OR EXISTS (SELECT FROM app.prior_intakes x WHERE x.slot_id = s.id
-                AND x.local_day IN (:day, CAST(CAST(:now AS timestamptz) AT TIME ZONE p.zone AS date)))))
-    """), {**scope, "item": item_id, "day": day, "now": now()}):
+    if starts_on <= today(zone) and taken_today(session, scope["household"], [item_id], zone):
         raise CommandFailure("dose_marked_today")
 
 
@@ -295,34 +311,58 @@ def _end_plan(session: Session, scope: dict, plan, base_version: int, last_day: 
     """), params)
 
 
+def _continued(old_slots: list, slot: NewSlot, command: CreatePlan) -> bool:
+    """Whether the old plan already had this time on every day that the new one gives it."""
+    first = slot.starts_on or command.starts_on
+    return any(row.local_time == time.fromisoformat(slot.local_time) and (row.starts_on is None or row.starts_on <= first)
+               and (row.ends_on is None or (slot.ends_on is not None and slot.ends_on <= row.ends_on)) for row in old_slots)
+
+
 def _create_plan(session: Session, scope: dict, command: CreatePlan) -> None:
     zone = load_zone(session, command.zone)
     _check_start(command.starts_on, zone)
-    kept = set()
+    kept, days_changed = set(), False
     if command.replaces is not None:
         old = _own_plan(session, scope, command.replaces.plan_id)
         if old.item_id != command.item_id:
             raise CommandFailure("not_found")
-        last_day = command.starts_on - timedelta(days=1)
         if old.version != command.replaces.base_version:
             raise CommandFailure("stale_version", old.version)
-        kept = set(session.scalars(text("""
-            SELECT local_time FROM app.slots WHERE household_id = :household AND plan_id = :plan
-              AND deleted_at IS NULL AND COALESCE(ends_on, 'infinity') >= CAST(:first AS date)
-              AND COALESCE(starts_on, '-infinity') <= CAST(:first AS date)
-        """), {**scope, "plan": old.id, "first": command.starts_on}))
-        if old.ends_on is None or old.ends_on > last_day:
-            _end_plan(session, scope, old, command.replaces.base_version, last_day)
+        # After its last day there is nothing to replace. Ending the old plan always raises its version, so
+        # one version can be replaced only once.
+        if old.ends_on is not None and command.starts_on > old.ends_on:
+            raise CommandFailure("day_outside_plan", old.version)
+        old_slots = session.execute(text("""
+            SELECT local_time, starts_on, ends_on FROM app.slots
+            WHERE household_id = :household AND plan_id = :plan AND deleted_at IS NULL
+        """), {**scope, "plan": old.id}).all()
+        # The same clock time in another zone is another moment, and a plan that begins later was not due yet:
+        # both may ask for a dose once more today.
+        if old.zone == command.zone and old.starts_on <= command.starts_on:
+            kept = {row.local_time for row in old_slots if (row.starts_on or command.starts_on) <= command.starts_on
+                    <= (row.ends_on or command.starts_on)}
+        # A client that names the first day of a time has seen its days. One that does not may know only the hour.
+        known = {row.local_time for row in old_slots}
+        days_changed = any("starts_on" not in slot.model_fields_set and time.fromisoformat(slot.local_time) in known
+                           and not _continued(old_slots, slot, command) for slot in command.slots)
+        _end_plan(session, scope, old, command.replaces.base_version, command.starts_on - timedelta(days=1))
     fresh = [slot.starts_on or command.starts_on for slot in command.slots
              if time.fromisoformat(slot.local_time) not in kept]
     if fresh and not command.additional_dose:
         _check_extra_dose(session, scope, command.item_id, min(fresh), zone)
+    if days_changed:
+        raise CommandFailure("slot_days_changed", old.version)
+    # The first day of the plan is not a day of its own for a time.
+    slots = [slot.model_copy(update={"starts_on": None}) if slot.starts_on == command.starts_on else slot
+             for slot in command.slots]
     add_plan(session, scope, command.entity_id, command.item_id, Decimal(command.dose), command.starts_on,
-             command.ends_on, command.zone, command.visibility, command.slots)
+             command.ends_on, command.zone, command.visibility, slots)
 
 
 def _create_slot(session: Session, scope: dict, command: AddSlot) -> None:
     plan = _own_plan(session, scope, command.plan_id)
+    if command.plan_version not in (None, plan.version):
+        raise CommandFailure("stale_version", plan.version)
     if command.starts_on < plan.starts_on or (plan.ends_on is not None and command.starts_on > plan.ends_on):
         raise CommandFailure("day_outside_plan")
     zone = ZoneInfo(plan.zone)
@@ -340,12 +380,15 @@ def _end_slot(session: Session, scope: dict, command: EndSlot) -> None:
     slot = _own_slot(session, scope, command.entity_id)
     if command.base_version != slot.version:
         raise CommandFailure("stale_version", slot.version)
+    plan = _own_plan(session, scope, slot.plan_id)
+    if command.plan_version not in (None, plan.version):
+        raise CommandFailure("stale_version", slot.version)
     if slot.last_day is not None and command.last_day > slot.last_day:
         raise CommandFailure("day_outside_plan", slot.version)
     never_started = command.last_day < slot.first_day
     if _marks(session, scope, "id", slot.id, None if never_started else command.last_day):
         raise CommandFailure("plan_has_marks", slot.version)
-    _times_changed(session, scope, _own_plan(session, scope, slot.plan_id))
+    _times_changed(session, scope, plan)
     if never_started:
         _remove_slot(session, scope, slot.id, slot.version)
         return
@@ -397,7 +440,8 @@ def _mark(session: Session, scope: dict, command: MarkIntake) -> None:
             raise CommandFailure("not_found")
         if (batch.item_id, batch.unit) != (slot.item_id, slot.unit):
             raise CommandFailure("batch_mismatch", version)
-        if batch.expires_on is not None and batch.expires_on < command.local_day and not command.confirm_expired:
+        if batch.expires_on is not None and batch.expires_on < command.local_day and (
+                not command.confirm_expired or command.confirmed_expiry not in (None, batch.expires_on)):
             raise CommandFailure("expired_batch", version)
         counted = _counted_debits(session, scope, slot, command, version)
         credit = sum((row.quantity for row in counted), Decimal(0))

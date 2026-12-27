@@ -411,7 +411,8 @@ def test_transfer_form_learns_about_doses_already_marked_on_the_server(local):
     _, slot = local.plan(local.item, "09:00", dose="0.02", starts_on=day())
     local.ok(local.take(slot, day(), local.batch))
     assert local.post(source, "/status").json()["taken_today"] == [
-        {"med_id": "first", "time": "09:00", "quantity": "0.02"}]
+        {"id": local.intakes()[0]["id"], "version": 1, "med_id": "first", "local_day": day(), "time": "09:00",
+         "quantity": "0.02"}]
 
 
 # R2-8: behaviour that no test protected

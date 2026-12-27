@@ -79,6 +79,9 @@ def test_new_dose_from_an_outdated_page_neither_loses_nor_restores_a_time(plans,
     assert times_on(plans, 1) == expected and current["dose"] == "1"
     # The page that has read the current times succeeds, and repeating its command changes nothing.
     body = new_dose(plans, item, current, expected)
+    # It has read the days of every time as well, and sends them on.
+    added = {row["local_time"]: row["added_on"] for row in current["slots"]}
+    body["slots"] = [{**row, **({"starts_on": added[row["local_time"]]} if added[row["local_time"]] else {})} for row in body["slots"]]
     first = plans.ok(body)
     assert plans.ok(body) == first
     assert times_on(plans, 1) == expected and {row["quantity"] for row in plans.intakes(day(1))} == {"2"}
