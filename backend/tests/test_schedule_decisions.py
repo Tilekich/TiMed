@@ -396,6 +396,34 @@ def test_an_earlier_transfer_keeps_its_hash(local):
     assert TransferBody.model_validate({**old, "marks": []}).model_dump(mode="json")["marks"] == []
 
 
+def until_decided(stock, body):
+    """What a client does after a 503: nothing was recorded, so the same command is sent again."""
+    for _ in range(10):
+        reply = stock.send(body)
+        if reply.status_code != 503:
+            return reply.json()
+        assert reply.json() == {"detail": "Inventory temporarily unavailable"}
+    pytest.fail("the household stayed locked")
+
+
+def test_a_command_that_gave_up_waiting_records_nothing_and_can_be_repeated(plans):
+    stock = plans.api
+    _, item, _ = stock.start_stock("10")
+    plans.plan(item, ends_on=day(9))
+    before, = plans.plans()
+    body = new_dose(plans, item, before, ["10:00"], ends_on=day(9))
+    with stock.owner.connect() as holder:
+        holder.execute(text("SELECT id FROM app.households WHERE id = :id FOR UPDATE"), {"id": stock.household})
+        reply = stock.send(body)
+        holder.rollback()
+    assert (reply.status_code, reply.json()) == (503, {"detail": "Inventory temporarily unavailable"})
+    assert plans.plans() == [before]
+    first = plans.ok(body)
+    after = plans.plans()
+    assert stock.send(body).json() == first
+    assert plans.plans() == after and len(times_on(plans, 1)) == 1
+
+
 def test_parallel_replacements_apply_once(plans):
     """Four devices replace the same plan at the same moment, each with another time."""
     stock = plans.api
@@ -407,7 +435,7 @@ def test_parallel_replacements_apply_once(plans):
 
     def run(body):
         gate.wait()
-        return stock.send(body).json()
+        return until_decided(stock, body)
 
     with ThreadPoolExecutor(4) as pool:
         replies = list(pool.map(run, bodies))
@@ -427,7 +455,7 @@ def test_two_devices_do_not_each_remove_a_time_of_the_same_plan(plans):
 
     def run(body):
         gate.wait()
-        return stock.send(body).json()
+        return until_decided(stock, body)
 
     with ThreadPoolExecutor(2) as pool:
         replies = list(pool.map(run, bodies))

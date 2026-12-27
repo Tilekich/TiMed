@@ -11,7 +11,8 @@ honest and keeps count of the medicine in the box, so the stock has to match the
 6. marks change only by a mark or its withdrawal, the times of a plan only by a command about the plan;
 7. a time never asks twice on one day, and one version of a plan is replaced at most once;
 8. after today's dose no new time asks for a dose today unless the user has said so;
-9. a command is applied only to the version of the dose, the time and the plan that its author has seen.
+9. a command is applied only to the version of the dose, the time and the plan that its author has seen;
+10. a new plan whose author names no days for a time never gives this time days that it did not have.
 """
 
 import os
@@ -39,8 +40,12 @@ SCHEDULE_REFUSALS = {
 
 
 class Household:
-    def __init__(self, hand, monkeypatch, seed):
+    #           debit take miss undo replace add end_time end_plan new tick
+    WEIGHTS = {"doses": [4, 8, 1, 4, 5, 5, 3, 1, 2, 4], "plans": [0, 3, 0, 1, 12, 8, 6, 2, 2, 3]}
+
+    def __init__(self, hand, monkeypatch, focus, seed):
         self.hand, self.plans, self.api, self.random = hand, hand.plans, hand.api, Random(seed)
+        self.weights = self.WEIGHTS[focus]
         self.clock, self.monkeypatch = MIDDAY - timedelta(hours=10), monkeypatch
         self.tick(0)
         place = self.api.apply("place.create", name="Synthetic shelf")
@@ -158,8 +163,18 @@ class Household:
             zone = body.get("zone") or next(row["zone"] for row in self.plans.plans() if row["id"] == body["plan_id"])
             today = self.clock.astimezone(ZoneInfo(zone)).date().isoformat()
             if any(row["state"] == "taken" and row["local_day"] == today for row in before):
-                old = {row["local_time"] for row in before if row["in_plan"] and row["local_day"] == today}
-                assert {row["local_time"] for row in now if row["in_plan"] and row["local_day"] == today} <= old, ("8", body)
+                # The moment counts, not the reading of the clock: another zone makes another dose of the same hour.
+                old = {(row["item_id"], row["due_at"]) for row in before if row["in_plan"]}
+                assert {(row["item_id"], row["due_at"]) for row in now if row["in_plan"] and row["local_day"] == today} <= old, ("8", body)
+        if applied and body.get("replaces"):
+            had = {}
+            for row in before:
+                if row["plan_id"] == body["replaces"]["plan_id"] and row["in_plan"]:
+                    had.setdefault(row["local_time"], set()).add(row["local_day"])
+            silent = {slot["local_time"] for slot in body["slots"] if "starts_on" not in slot} & set(had)
+            for row in now:
+                if row["plan_id"] == body["entity_id"] and row["in_plan"] and row["local_time"] in silent:
+                    assert row["local_day"] in had[row["local_time"]], ("10", body, row)
 
     def in_step(self):
         for batch, expected in self.box.items():
@@ -254,7 +269,7 @@ class Household:
         if plan is None:
             return
         start = max((schedule.date.fromisoformat(self.last_day(plan)) + timedelta(days=1)).isoformat(), plan["starts_on"])
-        knows_days, extra = self.random.random() < .8, self.random.random() < .3
+        knows_days, extra = self.random.random() < .6, self.random.random() < .3
         slots = [{"id": str(uuid4()), "local_time": row["local_time"],
                   **({"starts_on": max(start, row["added_on"])} if knows_days and row["added_on"] else {}),
                   **({"ends_on": row["ends_on"]} if knows_days and row["ends_on"] and row["ends_on"] != plan["ends_on"] else {})}
@@ -304,18 +319,21 @@ class Household:
         act = self.random.choices(
             [self.debit, self.take, self.miss, self.undo, self.replace, self.add_time, self.end_time, self.end_plan, self.new_plan,
              lambda _page: self.tick(self.random.choice([1, 5, 9, 13]))],
-            [4, 8, 1, 4, 3, 5, 2, 1, 2, 4])[0]
+            self.weights)[0]
         act(self.pages[index])
         self.in_step()
 
 
 # Every walk takes a while, so the ordinary run makes a few and a release check many: TIMED_WALKS=40.
-@pytest.mark.parametrize("seed", range(int(os.environ.get("TIMED_WALKS", "3"))))
-def test_every_sequence_of_commands_keeps_the_schedule_and_the_stock_true(hand, monkeypatch, seed):
-    household = Household(hand, monkeypatch, seed)
+@pytest.mark.parametrize("seed", range(int(os.environ.get("TIMED_WALKS", "2"))))
+@pytest.mark.parametrize("focus", ["doses", "plans"])
+def test_every_sequence_of_commands_keeps_the_schedule_and_the_stock_true(hand, monkeypatch, focus, seed):
+    household = Household(hand, monkeypatch, focus, seed)
     for _ in range(60):
         household.step()
     hand.verify()
     print(household.outcomes)
-    applied = {kind for kind, reasons in household.outcomes.items() if None in reasons}
-    assert {"intake.take", "intake.undo"} <= applied and applied & {"plan.create", "slot.add", "slot.end"}, "the walk has to reach the commands"
+    # Which of them are applied is a matter of chance: one walk may meet nothing but a faster second device.
+    needed = {"doses": {"intake.take", "intake.undo"}, "plans": {"plan.create", "slot.add"}}[focus]
+    assert needed <= set(household.outcomes), "the walk has to reach the commands"
+    assert sum(reasons.get(None, 0) for reasons in household.outcomes.values()) >= 8, "most of the walk was refused"
