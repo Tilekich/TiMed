@@ -14,8 +14,13 @@
   the old implementation (200 instead of 409); then 10 name/unit cases passed on ICU `ru-RU`.
   Changed `backend/timed/inventory/schedule.py`, `backend/tests/test_schedule_decisions.py`,
   and `docs/SCHEDULE_API.md`. Web 184/184 and the default build passed.
-- Last completed code commit: `e8b9f38` (A). Checkpoint CI passed on `6714e07`.
-- Next: effective dates (C), and null versus omitted dates (D).
+- C: compare the old and new effective schedule on today's date in the relevant zone,
+  using both plan and slot bounds and the same clock instant for the mark lookup. The baseline
+  accepted a resurrected time and wrongly refused an existing resumed time and a historical-only
+  interval. 11 focused PostgreSQL C tests passed after the fix; Web 184/184 and default build passed.
+  Changed the same backend and API documentation files as B.
+- Last completed code commit: `abafb1f` (B). Checkpoint CI passed on `6714e07`.
+- Next: null versus omitted dates (D), complete tests and independent review.
   R3.1 commits stay local. E–L and stage 6.2 are outside this round.
 
 ## 2026-12-27 - stage 6.1.1, corrections after the second review, ready for a third one

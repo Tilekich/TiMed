@@ -255,8 +255,10 @@ def _check_start(starts_on: date, zone: ZoneInfo) -> None:
         raise CommandFailure("day_outside_plan")
 
 
-def taken_today(session: Session, household_id: UUID, items: list[UUID], zone: ZoneInfo) -> list:
+def taken_today(session: Session, household_id: UUID, items: list[UUID], zone: ZoneInfo, *,
+                at: datetime | None = None) -> list:
     """The user's own doses of today, by the date in this zone and by the date in the zone of their plan."""
+    at = now() if at is None else at
     return session.execute(text(f"""
         SELECT x.id, x.version, p.item_id, x.local_day, coalesce(x.quantity, p.dose) AS quantity,
                coalesce(x.local_time, s.local_time) AS local_time
@@ -268,7 +270,7 @@ def taken_today(session: Session, household_id: UUID, items: list[UUID], zone: Z
           AND s.id = x.slot_id AND p.item_id = ANY(:items)
           AND x.local_day IN (:day, CAST(CAST(:now AS timestamptz) AT TIME ZONE p.zone AS date))
         ORDER BY 4, 6, 1
-    """), {"household": household_id, "items": items, "day": today(zone), "now": now()}).all()
+    """), {"household": household_id, "items": items, "day": at.astimezone(zone).date(), "now": at}).all()
 
 
 def _check_extra_dose(session: Session, scope: dict, item_id: UUID, starts_on: date, zone: ZoneInfo) -> None:
@@ -329,9 +331,15 @@ def _continued(old_slots: list, slot: NewSlot, command: CreatePlan) -> bool:
                and (row.ends_on is None or (slot.ends_on is not None and slot.ends_on <= row.ends_on)) for row in old_slots)
 
 
+def _covers_day(day: date, first: date, last: date | None) -> bool:
+    return first <= day and (last is None or day <= last)
+
+
 def _create_plan(session: Session, scope: dict, command: CreatePlan) -> None:
     zone = load_zone(session, command.zone)
     _check_start(command.starts_on, zone)
+    at = now()
+    local_day = at.astimezone(zone).date()
     kept, days_changed = set(), False
     if command.replaces is not None:
         old = _own_plan(session, scope, command.replaces.plan_id)
@@ -347,20 +355,22 @@ def _create_plan(session: Session, scope: dict, command: CreatePlan) -> None:
             SELECT local_time, starts_on, ends_on FROM app.slots
             WHERE household_id = :household AND plan_id = :plan AND deleted_at IS NULL
         """), {**scope, "plan": old.id}).all()
-        # The same clock time in another zone is another moment, and a plan that begins later was not due yet:
-        # both may ask for a dose once more today.
-        if old.zone == command.zone and old.starts_on <= command.starts_on:
-            kept = {row.local_time for row in old_slots if (row.starts_on or command.starts_on) <= command.starts_on
-                    <= (row.ends_on or command.starts_on)}
+        # Compare the calendar before and after replacement on today's date, not the replacement's first day.
+        # The same local time in another zone represents a different dose.
+        if old.zone == command.zone and _covers_day(local_day, old.starts_on, old.ends_on):
+            kept = {row.local_time for row in old_slots
+                    if _covers_day(local_day, row.starts_on or old.starts_on, row.ends_on)}
         # A client that names the first day of a time has seen its days. One that does not may know only the hour.
         known = {row.local_time for row in old_slots}
         days_changed = any("starts_on" not in slot.model_fields_set and time.fromisoformat(slot.local_time) in known
                            and not _continued(old_slots, slot, command) for slot in command.slots)
         _end_plan(session, scope, old, command.replaces.base_version, command.starts_on - timedelta(days=1))
-    fresh = [slot.starts_on or command.starts_on for slot in command.slots
-             if time.fromisoformat(slot.local_time) not in kept]
-    if fresh and not command.additional_dose:
-        _check_extra_dose(session, scope, command.item_id, min(fresh), zone)
+    if not command.additional_dose and _covers_day(local_day, command.starts_on, command.ends_on):
+        fresh = any(time.fromisoformat(slot.local_time) not in kept
+                    and _covers_day(local_day, slot.starts_on or command.starts_on, slot.ends_on)
+                    for slot in command.slots)
+        if fresh and taken_today(session, scope["household"], [command.item_id], zone, at=at):
+            raise CommandFailure("dose_marked_today")
     if days_changed:
         raise CommandFailure("slot_days_changed", old.version)
     # The first day of the plan is not a day of its own for a time.

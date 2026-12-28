@@ -171,6 +171,70 @@ def test_a_plan_that_has_not_begun_does_not_vouch_for_a_dose_today(plans):
     assert times_on(plans, 0) == ["12:00"]
 
 
+def test_backdated_replacement_cannot_bring_back_an_extra_dose_without_consent(plans):
+    stock = plans.api
+    _, item, batch = stock.start_stock("10")
+    old, noon = plans.plan(item, "12:00")
+    plans.ok(stock.payload("slot.end", noon, base_version=1, last_day=day(-1)))
+    _, morning = plans.plan(item, "08:00")
+    plans.ok(plans.take(morning, day(), batch))
+    seen = next(row for row in plans.plans(status="all") if row["id"] == old)
+    before = plans.plans(status="all")
+    slots = times("12:00", starts_on=day(-1))
+
+    def replace(**fields):
+        return stock.payload("plan.create", item_id=item, dose="2", starts_on=day(-1), zone=ZONE, slots=slots,
+                             replaces={"plan_id": old, "base_version": seen["version"]}, **fields)
+
+    unconfirmed = replace()
+    plans.refuse(unconfirmed, 409, "dose_marked_today")
+    assert plans.plans(status="all") == before
+    assert times_on(plans, 0) == ["08:00"]
+    stock.check_ledger(batch, "9", 2)
+    confirmed = replace(additional_dose=True)
+    assert plans.ok(confirmed) == plans.ok(confirmed)
+    assert times_on(plans, 0) == ["08:00", "12:00"]
+    stock.check_ledger(batch, "9", 2)
+    plans.ok(plans.take(slots[0]["id"], day(), batch))
+    stock.check_ledger(batch, "7", 3)
+
+
+def test_backdated_replacement_can_keep_a_time_that_resumed_today(plans):
+    stock = plans.api
+    _, item, batch = stock.start_stock("10")
+    old, noon = plans.plan(item, "12:00")
+    plans.ok(stock.payload("slot.end", noon, base_version=1, last_day=day(-2)))
+    plans.ok(stock.payload("slot.add", plan_id=old, local_time="12:00", starts_on=day()))
+    _, morning = plans.plan(item, "08:00")
+    plans.ok(plans.take(morning, day(), batch))
+    seen = next(row for row in plans.plans() if row["id"] == old)
+    assert times_on(plans, -1) == ["08:00"] and times_on(plans, 0) == ["08:00", "12:00"]
+    body = stock.payload("plan.create", item_id=item, dose="2", starts_on=day(-1), zone=ZONE,
+                         slots=times("12:00", starts_on=day()),
+                         replaces={"plan_id": old, "base_version": seen["version"]})
+    plans.ok(body)
+    assert times_on(plans, -1) == ["08:00"]
+    assert [(row["local_time"], row["quantity"]) for row in plans.intakes()] == [("08:00", "1"), ("12:00", "2")]
+    stock.check_ledger(batch, "9", 2)
+
+
+@pytest.mark.parametrize("first,last", [(-1, -1), (1, None)])
+def test_only_a_replacement_time_due_today_needs_consent(plans, first, last):
+    stock = plans.api
+    _, item, batch = stock.start_stock("10")
+    old, _ = plans.plan(item, "12:00")
+    _, morning = plans.plan(item, "08:00")
+    plans.ok(plans.take(morning, day(), batch))
+    seen = next(row for row in plans.plans() if row["id"] == old)
+    body = stock.payload("plan.create", item_id=item, dose="2", starts_on=day(-1), zone=ZONE,
+                         slots=times("13:00", starts_on=day(first), ends_on=None if last is None else day(last)),
+                         replaces={"plan_id": old, "base_version": seen["version"]})
+    plans.ok(body)
+    assert times_on(plans, 0) == ["08:00"]
+    assert "13:00" in times_on(plans, first)
+    stock.check_ledger(batch, "9", 2)
+
+
 def test_one_version_of_a_plan_is_replaced_once_and_only_within_its_course(plans):
     stock = plans.api
     _, item, batch = stock.start_stock("10")
