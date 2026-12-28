@@ -41,6 +41,8 @@ def times(*values, **dates):
     ("Café", unicodedata.normalize("NFD", "café")),
     ("ΣΟΣ", "σος"),
     ("Витамин B12", "витамин B₁₂"),
+    ("Test ß", "TEST ẞ"),
+    ("Masse", "MAẞE"),
 ])
 def test_names_that_look_the_same_bring_the_question(hand, name, namesake):
     plans, stock = hand.plans, hand.api

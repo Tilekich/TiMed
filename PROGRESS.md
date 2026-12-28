@@ -9,7 +9,13 @@
   The server still compares the exact set under the lock. Changed `js/schedule-transfer.js`,
   `tests/web-schedule.test.js` and `docs/SCHEDULE_API.md`. The added test failed on the baseline
   with an extra mark; Web 184/184, default build and 7 PostgreSQL C transfer tests passed.
-- Next: Unicode matching (B), effective dates (C), and null versus omitted dates (D).
+- B: PostgreSQL prepares recent visible decreases in compatible units; the shared read/write check
+  compares the names using locale-independent Unicode case folding and NFKC. Two cases failed on
+  the old implementation (200 instead of 409); then 10 name/unit cases passed on ICU `ru-RU`.
+  Changed `backend/timed/inventory/schedule.py`, `backend/tests/test_schedule_decisions.py`,
+  and `docs/SCHEDULE_API.md`. Web 184/184 and the default build passed.
+- Last completed code commit: `e8b9f38` (A). Checkpoint CI passed on `6714e07`.
+- Next: effective dates (C), and null versus omitted dates (D).
   R3.1 commits stay local. E–L and stage 6.2 are outside this round.
 
 ## 2026-12-27 - stage 6.1.1, corrections after the second review, ready for a third one
