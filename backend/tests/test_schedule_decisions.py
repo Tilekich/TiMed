@@ -291,6 +291,41 @@ def test_a_client_that_knows_no_days_of_a_time_cannot_change_them(plans, change)
     assert all(slot["added_on"] is None for slot in plans.plans()[0]["slots"])
 
 
+@pytest.mark.parametrize("null_first", [False, True])
+def test_null_and_omitted_slot_starts_have_the_same_effect_and_replay(plans, null_first):
+    stock = plans.api
+    _, item, batch = stock.start_stock("10")
+    old, _ = plans.plan(item, "08:00")
+    plans.ok(stock.payload("slot.add", plan_id=old, local_time="20:00", starts_on=day(1)))
+    seen, = plans.plans()
+    omitted = new_dose(plans, item, seen, ["08:00", "20:00"])
+    morning, evening = omitted["slots"]
+    with_null = {**omitted, "slots": [morning, {**evening, "starts_on": None}]}
+    first, second = (with_null, omitted) if null_first else (omitted, with_null)
+
+    refusal = plans.refuse(first, 409, "slot_days_changed")
+    assert plans.refuse(second, 409, "slot_days_changed") == refusal
+    url = f"/v1/households/{stock.household}/commands?resolve_only=true"
+    for body in (first, second):
+        status = stock.client.post(url, json=body, headers=stock.alice)
+        assert (status.status_code, status.json()) == (409, refusal)
+    plans.refuse({**second, "command_id": str(uuid4())}, 409, "slot_days_changed")
+    assert plans.plans() == [seen]
+    assert times_on(plans, 0) == ["08:00"] and times_on(plans, 1) == ["08:00", "20:00"]
+
+    # A concrete date is a different decision; a new command that preserves tomorrow is valid.
+    dated = {**omitted, "slots": [morning, {**evening, "starts_on": day(1)}]}
+    plans.refuse(dated, 409, "command_id_conflict")
+    dated["command_id"] = str(uuid4())
+    applied = plans.ok(dated)
+    as_null = {**dated, "slots": [{**morning, "starts_on": None}, dated["slots"][1]]}
+    resolved = stock.client.post(url, json=as_null, headers=stock.alice)
+    assert (resolved.status_code, resolved.json()) == (200, applied)
+    assert plans.ok(as_null) == applied
+    assert times_on(plans, 0) == ["08:00"] and times_on(plans, 1) == ["08:00", "20:00"]
+    stock.check_ledger(batch, "10", 1)
+
+
 # The transfer of local reminders
 
 def test_a_transfer_is_refused_once_the_marks_it_was_based_on_have_changed(local):

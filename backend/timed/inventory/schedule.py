@@ -360,9 +360,9 @@ def _create_plan(session: Session, scope: dict, command: CreatePlan) -> None:
         if old.zone == command.zone and _covers_day(local_day, old.starts_on, old.ends_on):
             kept = {row.local_time for row in old_slots
                     if _covers_day(local_day, row.starts_on or old.starts_on, row.ends_on)}
-        # A client that names the first day of a time has seen its days. One that does not may know only the hour.
+        # Only a concrete date attests to the days shown. A missing or null date uses the same defaults and hash.
         known = {row.local_time for row in old_slots}
-        days_changed = any("starts_on" not in slot.model_fields_set and time.fromisoformat(slot.local_time) in known
+        days_changed = any(slot.starts_on is None and time.fromisoformat(slot.local_time) in known
                            and not _continued(old_slots, slot, command) for slot in command.slots)
         _end_plan(session, scope, old, command.replaces.base_version, command.starts_on - timedelta(days=1))
     if not command.additional_dose and _covers_day(local_day, command.starts_on, command.ends_on):

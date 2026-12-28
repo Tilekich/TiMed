@@ -19,8 +19,12 @@
   accepted a resurrected time and wrongly refused an existing resumed time and a historical-only
   interval. 11 focused PostgreSQL C tests passed after the fix; Web 184/184 and default build passed.
   Changed the same backend and API documentation files as B.
-- Last completed code commit: `abafb1f` (B). Checkpoint CI passed on `6714e07`.
-- Next: null versus omitted dates (D), complete tests and independent review.
+- D: only a concrete `starts_on` date proves that the client knew the days. Omission and `null`
+  already shared a serialized command, and now share the validation too. Two baseline cases
+  reproduced the bypass with a fresh ID; both orders, `resolve_only`, a concrete date and successful
+  replay passed in 6 focused ICU tests. Same backend/API files as B and C. Web 184/184 and both builds passed.
+- Last completed code commit: `ec37ac2` (C). Checkpoint CI passed on `6714e07`.
+- Next: full PostgreSQL suites on both locales and independent Astra review.
   R3.1 commits stay local. E–L and stage 6.2 are outside this round.
 
 ## 2026-12-27 - stage 6.1.1, corrections after the second review, ready for a third one
