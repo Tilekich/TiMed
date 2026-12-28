@@ -295,6 +295,22 @@ test('every local reminder is accounted for exactly once in the transfer', () =>
   assert.equal(JSON.stringify(report), before);
 });
 
+test('a partial transfer names every shown mark for the selected medicines only', () => {
+  const groups = suggestGroups(describeReminders(localReport(), ['moved'], TODAY));
+  const taken = [
+    { id: id(90), version: 3, med_id: 'm1' },
+    { id: id(91), version: 0, med_id: 'm1' },
+    { id: id(92), version: 1, med_id: 'm2' }
+  ];
+  const input = { plan: { version: 1 }, groups, split: new Set(), separate: new Set(), debits: [], taken,
+    answers: new Map([['evening', 'open'], ['legacy', 'open']]), history: 'all', consent: true,
+    zone: 'Asia/Bishkek', today: TODAY, commandId: id(71) };
+  const first = buildTransfer({ ...input, selected: new Set(['evening']) });
+  assert.deepEqual(first.marks, [{ id: id(90), version: 3 }, { id: id(91), version: 0 }]);
+  const second = buildTransfer({ ...input, selected: new Set(['legacy']), commandId: id(72) });
+  assert.deepEqual(second.marks, [{ id: id(92), version: 1 }]);
+});
+
 // Regressions found by the independent review of the server schedule.
 
 const slot = (suffix, time, extra = {}) => ({ id: id(suffix), local_time: time, remind_before_min: null,

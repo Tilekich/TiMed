@@ -103,12 +103,13 @@ export function buildTransfer({
   }
   if (!['all', 'transition_day'].includes(history)) throw new Error('Выберите, какие отметки перенести.');
   if (!consent) throw new Error('Подтвердите согласие на хранение выбранных отметок.');
+  const medicines = new Set(entries.map((entry) => entry.medId));
   return {
     command_id: commandId, plan, zone, starts_on: today, groups: chosen, history,
     already_counted: entries.filter((entry) => !entry.markedToday && answers.get(entry.id) === 'counted').map((entry) => entry.id),
     // The server refuses if it knows of a decrease that was not shown here.
     debits: debits.map((debit) => debit.id),
-    // The same for doses of today: one marked or withdrawn since then may change the answers.
-    marks: taken.map(({ id, version }) => ({ id, version }))
+    // Include every shown mark for the selected medicines, even from a time that was not selected.
+    marks: taken.filter(({ med_id }) => medicines.has(med_id)).map(({ id, version }) => ({ id, version }))
   };
 }

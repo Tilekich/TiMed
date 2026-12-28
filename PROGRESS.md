@@ -1,5 +1,17 @@
 # TiMed - progress
 
+## 2026-12-28 - stage 6.1.1, Round 3 corrections A–D
+
+- Baseline `6714e0720d29b1f9978eafccd7aa803feed57d5f` published by fast-forward
+  after `git diff --check` and Gitleaks (7 commits, no leaks); PR #14 is still draft.
+  `HANDOFF.md` had line-ending differences only. Schedule remains off by default.
+- A: the transfer body matches the selected medicines, with all shown marks for each of them.
+  The server still compares the exact set under the lock. Changed `js/schedule-transfer.js`,
+  `tests/web-schedule.test.js` and `docs/SCHEDULE_API.md`. The added test failed on the baseline
+  with an extra mark; Web 184/184, default build and 7 PostgreSQL C transfer tests passed.
+- Next: Unicode matching (B), effective dates (C), and null versus omitted dates (D).
+  R3.1 commits stay local. E–L and stage 6.2 are outside this round.
+
 ## 2026-12-27 - stage 6.1.1, corrections after the second review, ready for a third one
 
 - Branch `feature/schedule-stabilization`, corrections on top of `ce15372`. Local commits only: not
