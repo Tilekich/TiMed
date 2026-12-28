@@ -1,7 +1,7 @@
 import { createSessionGuard, stockAmount, ApiError } from './inventory-data.js';
 import { expiryLabel } from './expiry-label.js';
 import { escapeHtml as E } from './utils.js';
-import { createScheduleUI, loadSchedule, scheduleMessages } from './web-schedule-ui.js';
+import { createScheduleUI, loadSchedule, mergeSchedule, scheduleMessages } from './web-schedule-ui.js';
 
 const MODE_KEY = 'timed.web.mode.v1';
 const conflictMessages = {
@@ -20,6 +20,10 @@ const conflictMessages = {
   no_pending: 'Эта команда уже обработана в другой вкладке. Данные обновлены.'
 };
 
+// The form is still right in front of the user and one answer away from being accepted.
+const CORRECTABLE = ['manual_debits_changed', 'debit_not_countable', 'partial_count_unconfirmed', 'dose_marked_today', 'time_in_use',
+  'expired_batch'];
+
 export function createWebInventory({ api, store, ui, cutoverEnabled, fence }) {
   const guard = createSessionGuard();
   const channel = typeof BroadcastChannel === 'function' ? new BroadcastChannel('timed.web.session.v1') : null;
@@ -34,11 +38,17 @@ export function createWebInventory({ api, store, ui, cutoverEnabled, fence }) {
   let productPage;
   let journal;
   let suspended = false;
+  let formHidden = false;
   const reads = new WeakMap();
+  // The batch on the open sheet, as it was shown. A background update must not turn an answer about it into one
+  // about newer data: with the version from the screen the server notices the change and refuses.
+  let shown;
   const schedule = createScheduleUI({ api, ui, session: () => session, submitCommand, readInto,
-    reload: () => { const origin = session; void reload(origin).catch((error) => clearIfUnauthorized(error, origin)); } });
-  // A page left open past midnight must not keep offering yesterday's doses.
-  setInterval(() => { if (mode === 'server' && !writing) schedule.rollover(); }, 60000).unref?.();
+    reload: () => reloadBehind(session) });
+  // A page left open past midnight must not keep offering yesterday's doses. Open forms stay untouched.
+  const freshen = (options) => { if (mode === 'server' && session && !writing) void schedule.rollover(options); };
+  setInterval(freshen, 60000).unref?.();
+  globalThis.addEventListener?.('online', () => freshen({ now: true }));
 
   function modeHint(value) {
     try {
@@ -53,7 +63,7 @@ export function createWebInventory({ api, store, ui, cutoverEnabled, fence }) {
     guard.clear();
     mode = next;
     session = undefined;
-    journal = catalogChoice = catalogSearch = productPage = undefined;
+    journal = catalogChoice = catalogSearch = productPage = shown = undefined;
     commandNotice = '';
     schedule.clear();
     ui.clear();
@@ -204,12 +214,26 @@ export function createWebInventory({ api, store, ui, cutoverEnabled, fence }) {
     if (!guard.owns(origin.signal) || session !== origin) return false;
     if (inventory) Object.assign(origin.user, inventory);
     origin.pending = pending;
-    origin.schedule = planned;
+    origin.schedule = mergeSchedule(origin.schedule, planned);
     ui.render();
     return true;
   }
 
-  async function submitCommand(fields, errorNode = null, resolveOnly = false) {
+  /** Updates the data behind an open sheet. A failure leaves everything on screen, marked as old. */
+  async function reloadBehind(origin) {
+    if (!origin) return false;
+    try {
+      return await reload(origin);
+    } catch (error) {
+      if (!clearIfUnauthorized(error, origin) && session === origin) {
+        origin.schedule = mergeSchedule(origin.schedule, { state: 'error' });
+        ui.render();
+      }
+      return false;
+    }
+  }
+
+  async function submitCommand(fields, errorNode = null, resolveOnly = false, refused = null) {
     if (!session || (fields && !session.cabinet) || writing) return;
     const origin = session;
     const browser = origin.cutover.state === 'active' ? fence.browser(destinationFor(origin.profile, origin.cabinet)) : undefined;
@@ -241,20 +265,28 @@ export function createWebInventory({ api, store, ui, cutoverEnabled, fence }) {
         showFailure(error, reconciled ? 'Команда выполнена. Не удалось обновить список — повторите проверку.' : '');
         return;
       }
+      let refusal = false;
       try {
         const pending = await api.pending(origin.profile);
         if (!guard.owns(origin.signal)) return;
+        refusal = error.status === 409 && !pending;
         const message = conflictMessages[error.reason] || (pending
           ? 'Результат команды не подтверждён. Проверьте связь и повторите ту же команду.'
           : error instanceof ApiError ? 'Сервер недоступен или отклонил операцию.' : 'Не удалось подготовить безопасный повтор команды.');
-        if (error.status === 409 || pending || error.reason === 'no_pending') {
+        if (refusal && errorNode?.isConnected && CORRECTABLE.includes(error.reason)) {
+          errorNode.textContent = message;
+          await reloadBehind(origin);
+          if (guard.owns(origin.signal)) await refused?.(error.reason);
+        } else if (error.status === 409 || pending || error.reason === 'no_pending') {
           commandNotice = message;
           ui.closeSheet();
           await reload(origin);
         } else if (errorNode?.isConnected) errorNode.textContent = message;
         else ui.toast(message);
       } catch (failure) {
-        if (guard.owns(origin.signal)) showFailure(failure, 'Не удалось проверить результат команды. Повторите проверку.');
+        if (guard.owns(origin.signal)) showFailure(failure, refusal
+          ? 'Сервер отклонил команду, изменения не сохранены. Не удалось обновить список — повторите проверку.'
+          : 'Не удалось проверить результат команды. Повторите проверку.');
       }
     } finally {
       writing = false;
@@ -293,6 +325,7 @@ export function createWebInventory({ api, store, ui, cutoverEnabled, fence }) {
       return;
     }
     const parent = options.parent;
+    shown = batch;
     catalogChoice = options.catalog || null;
     const placeId = batch?.placeId || options.placeId || parent?.placeId || user.places[0].id;
     const name = batch?.name || parent?.name || options.name || '';
@@ -337,11 +370,17 @@ export function createWebInventory({ api, store, ui, cutoverEnabled, fence }) {
     $('#server-expiry-field').hidden = !input.required;
   }
 
+  const GONE = 'Этой партии больше нет в аптечке. Изменения не отправлены.';
+  const seenBatch = (id) => shown?.id === id ? shown : session?.user.meds.find((med) => med.id === id);
+
   function saveBatch(form) {
     const values = form.elements;
     const error = form.querySelector('.form-error');
-    const batch = session?.user.meds.find((med) => med.id === form.dataset.batch);
-    if (form.dataset.batch && !batch) return;
+    const batch = form.dataset.batch ? seenBatch(form.dataset.batch) : null;
+    if (form.dataset.batch && !batch) {
+      error.textContent = GONE;
+      return;
+    }
     const precision = values.precision.value;
     const expiry = precision === 'unknown' ? null : { precision, value: values.expiry.value };
     const place = values.place.value;
@@ -371,6 +410,7 @@ export function createWebInventory({ api, store, ui, cutoverEnabled, fence }) {
   }
 
   function openBatch(batch) {
+    shown = batch;
     const place = session.user.places.find((item) => item.id === batch.placeId);
     const total = session.user.items.find((item) => item.id === batch.itemId);
     ui.openSheet(`
@@ -382,6 +422,7 @@ export function createWebInventory({ api, store, ui, cutoverEnabled, fence }) {
         </div>
       </div>
       ${total ? `<p class="form-hint">По всем партиям этой позиции: ${E(total.balance)} ${E(batch.unit)}</p>` : ''}
+      ${schedule.takenNote(batch.itemId) ? `<p class="sheet__note" role="status">${E(schedule.takenNote(batch.itemId))}</p>` : ''}
       <form id="server-stock-form" data-batch="${E(batch.id)}">
         <div class="field-row"><label class="field"><span class="field__label">Операция</span>
           <select name="operation"><option value="stock.credit">Начислить</option><option value="stock.debit">Списать</option></select></label>
@@ -398,7 +439,7 @@ export function createWebInventory({ api, store, ui, cutoverEnabled, fence }) {
   }
 
   function stock(id, kind, value, error) {
-    const batch = session?.user.meds.find((item) => item.id === id);
+    const batch = seenBatch(id);
     if (!batch || !['stock.credit', 'stock.debit'].includes(kind)) return;
     try {
       void submitCommand({ kind, entity_id: id, base_version: batch.version, quantity: stockAmount(value, true) }, error);
@@ -645,11 +686,15 @@ export function createWebInventory({ api, store, ui, cutoverEnabled, fence }) {
     visibility(hidden) {
       if (hidden && (mode === 'server' || mode === 'checking')) {
         suspended = true;
+        formHidden = Boolean($('#sheet-root form'));
         clear('checking');
         renderEntry('');
       } else if (!hidden && suspended) {
         suspended = false;
-        void refresh();
+        const explain = formHidden;
+        void refresh().then(() => {
+          if (explain && mode === 'server') ui.toast('Форма закрыта, пока вкладка была скрыта. Несохранённое введите заново.');
+        });
       }
     },
     change(element) {
@@ -661,6 +706,7 @@ export function createWebInventory({ api, store, ui, cutoverEnabled, fence }) {
     get scheduleVisible() { return schedule.visible; },
     get movedToServer() { return ['active', 'read_only'].includes(session?.cutover.state); },
     renderSchedule: () => schedule.renderToday(),
+    freshen,
     renderEntry, openLocal, exitLocal, signOut, banner, openBatch, openBatchForm, stock, scan, action, submit,
     savePlace(name, place, error) {
       if (!session?.cabinet) return ui.toast('Для этого аккаунта недоступна личная аптечка');

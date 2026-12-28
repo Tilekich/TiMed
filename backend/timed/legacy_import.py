@@ -228,6 +228,8 @@ def scoped(request, household_id, cabinet_id, *, write=False, identity=None):
             if actor is None:
                 raise fail(404, "personal_cabinet_not_found")
             if write:
+                if not request.app.state.schema_contract.holds(session):
+                    raise fail(503, "schema_incompatible")
                 session.execute(text("SET LOCAL transaction_timeout = '12s'"))
                 session.execute(text("SELECT app.lock_group(:household)"), scope)
                 accounts.require_active(session, identity, lock=True)

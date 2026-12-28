@@ -79,15 +79,17 @@ const clock = (value) => {
   return Number.isNaN(at.getTime()) ? '' : at.toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
 };
 
-function transferForm({ entries, groups, debits, zone, today }) {
+function transferForm({ entries, groups, debits, taken, zone, today }) {
   const past = entries.filter((entry) => entry.status === 'ready').reduce((sum, entry) => sum + entry.past, 0);
   const failed = entries.filter((entry) => entry.status === 'error');
   return `<p>Первый день серверного расписания: ${E(today)} (${E(zone)}).</p>
     ${groups.map((group, index) => `<fieldset class="transfer-group"><legend>${E(group.name)} · ${E(group.dose)} ${E(group.unit)}</legend>
       ${debitNote(group, groups.findIndex((row) => row.entries[0].medId === group.entries[0].medId) === index, debits)}
+      ${takenNote(group, taken, today)}
       ${group.entries.map((entry) => `<div class="transfer-row">
         <label><input type="checkbox" data-transfer-id="${E(entry.id)}" checked> ${E(entry.time)}</label>
-        ${entry.later ? `<span class="form-hint">Отметок с будущей датой: ${entry.later}. Они не переносятся и останутся локально.</span>` : ''}
+        ${entry.later ? `<span class="form-hint">Отметок с будущей датой: ${entry.later}. Они не переносятся и останутся локально.
+          В эти дни приём можно будет отметить ещё раз, и остаток уменьшится.</span>` : ''}
         ${entry.markedToday ? '<span class="form-hint">Сегодня уже отмечено: второй раз не спишется.</span>' : `
           <label class="field"><span class="field__label">Сегодня в ${E(entry.time)}</span><select data-transfer-today="${E(entry.id)}">
             <option value="">Выберите</option><option value="open">Ещё не принято</option>
@@ -109,6 +111,14 @@ function transferForm({ entries, groups, debits, zone, today }) {
       <p id="transfer-counts" role="status"></p>
       <button class="btn btn--primary" type="button" data-action="schedule-move-apply">Перенести расписание</button>
       <p id="transfer-error" class="form-error" role="alert"></p>` : ''}`;
+}
+
+/** A dose already marked in a server plan of the same medicine may be the one this reminder asks for. */
+function takenNote(group, taken, today) {
+  const rows = taken.filter((row) => row.med_id === group.entries[0].medId);
+  return rows.length ? `<p class="sheet__note">Сегодня в серверном расписании уже принято: ${rows.map((row) =>
+    `${E(row.time)}${row.local_day && row.local_day !== today ? ` (${E(row.local_day)})` : ''} — ${E(row.quantity)} ${E(group.unit)}`).join('; ')}. Если напоминание ниже — та же доза, выберите для него
+      «Принято, остаток уже уменьшен».</p>` : '';
 }
 
 function debitNote(group, first, debits) {
@@ -139,6 +149,7 @@ const transferErrors = {
   schedule_limit: 'Больше 50 действующих времён приёма создать нельзя.',
   item_unavailable: 'Лекарство больше не найдено в серверной аптечке.',
   manual_debits_changed: 'После подготовки на сервере появилось новое ручное списание. Ничего не перенесено, проверьте ответы заново.',
+  marks_changed: 'После подготовки на сервере изменилась отметка о сегодняшнем приёме. Ничего не перенесено, проверьте ответы заново.',
   unknown_zone: 'Часовой пояс устройства не распознан сервером.',
   invalid_plan: 'Сервер отклонил состав переноса. Подготовьте его заново.'
 };
@@ -636,11 +647,12 @@ export function createMigrationPreview({
         const plan = await makeLegacyImportPlan(source, Number($('migration-profile').value), report, precisions);
         if (signal.aborted || !revalidate()) return;
         const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
-        const { transferred, debits } = await scheduleTarget(current, signal, 'status', { plan, zone });
+        // An older server does not send the doses already taken.
+        const { transferred, debits, taken_today: taken = [] } = await scheduleTarget(current, signal, 'status', { plan, zone });
         if (signal.aborted || !revalidate()) return;
         const today = dateKey();
         const entries = describeReminders(report, transferred, today);
-        moving = { plan, entries, groups: suggestGroups(entries), debits, today, zone, body: null };
+        moving = { plan, entries, groups: suggestGroups(entries), debits, taken, today, zone, body: null };
         $('legacy-prepared').innerHTML = transferForm(moving);
         showCounts();
         const earlier = applied ? APPLIED_EARLIER : notice;
@@ -688,7 +700,7 @@ export function createMigrationPreview({
       if (operation === 'apply' && refused(error)) {
         remember(current, null);
         if (moving) moving.body = null;
-        if (error.reason === 'manual_debits_changed') again = transferErrors.manual_debits_changed;
+        if (['manual_debits_changed', 'marks_changed'].includes(error.reason)) again = transferErrors[error.reason];
       }
       status.textContent = operation !== 'apply' && ['schedule_unavailable', 'schedule_read_only'].includes(error.reason) && !pending
         ? 'Расписание на сервере сейчас не принимает изменения.'

@@ -1,7 +1,7 @@
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import Field, SecretStr, field_validator
+from pydantic import Field, SecretStr, StringConstraints, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy.engine import URL, make_url
 from sqlalchemy.exc import ArgumentError
@@ -57,6 +57,8 @@ class Settings(DatabaseSettings):
     legacy_cutover_origin: str | None = None
     legacy_archive_retention_days: int | None = Field(default=None, ge=1, le=3650)
     catalog_database_url: SecretStr | None = None
+    # Digests of later schemas that this exact server version has been tested with, as a JSON list.
+    tested_schema_contracts: frozenset[Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]] = frozenset()
 
     validate_url = field_validator("database_url")(_validate_url)
 

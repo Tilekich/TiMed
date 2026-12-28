@@ -1,5 +1,143 @@
 # TiMed - progress
 
+## 2026-12-28 - stage 6.1.1, Round 3 corrections A–D
+
+- Baseline `6714e0720d29b1f9978eafccd7aa803feed57d5f` published by fast-forward
+  after `git diff --check` and Gitleaks (7 commits, no leaks); PR #14 is still draft.
+  `HANDOFF.md` had line-ending differences only. Schedule remains off by default.
+- A: the transfer body matches the selected medicines, with all shown marks for each of them.
+  The server still compares the exact set under the lock. Changed `js/schedule-transfer.js`,
+  `tests/web-schedule.test.js` and `docs/SCHEDULE_API.md`. The added test failed on the baseline
+  with an extra mark; Web 184/184, default build and 7 PostgreSQL C transfer tests passed.
+- B: PostgreSQL prepares recent visible decreases in compatible units; the shared read/write check
+  compares the names using locale-independent Unicode case folding and NFKC. Two cases failed on
+  the old implementation (200 instead of 409); then 10 name/unit cases passed on ICU `ru-RU`.
+  Changed `backend/timed/inventory/schedule.py`, `backend/tests/test_schedule_decisions.py`,
+  and `docs/SCHEDULE_API.md`. Web 184/184 and the default build passed.
+- C: compare the old and new effective schedule on today's date in the relevant zone,
+  using both plan and slot bounds and the same clock instant for the mark lookup. The baseline
+  accepted a resurrected time and wrongly refused an existing resumed time and a historical-only
+  interval. 11 focused PostgreSQL C tests passed after the fix; Web 184/184 and default build passed.
+  Changed the same backend and API documentation files as B.
+- D: only a concrete `starts_on` date proves that the client knew the days. Omission and `null`
+  already shared a serialized command, and now share the validation too. Two baseline cases
+  reproduced the bypass with a fresh ID; both orders, `resolve_only`, a concrete date and successful
+  replay passed in 6 focused ICU tests. Same backend/API files as B and C. Web 184/184 and both builds passed.
+- Last completed code commit: `ec37ac2` (C). Checkpoint CI passed on `6714e07`.
+- Astra independently passed A, C and D at `a3443c8`. B needed another change: the first Unicode
+  query sorted too many unrelated movements and a 200-day lookup received a statement timeout
+  with 300,000 synthetic movements. B now folds visible item names once and uses their IDs in
+  the ledger query, retaining the unit and row visibility checks. The same 300,000-row probe
+  returned identical lists and all requests succeeded (200-day median: 789 ms baseline,
+  811 ms fixed; 7-day median: 320 ms baseline, 56 ms fixed). A new namesake after the preview
+  still requires an answer on submission (C: 1 passed); 11 focused ICU tests passed.
+- Last completed code commit before the B follow-up: `a3443c8` (D). Web 184/184, normal build
+  and separate Keycloak 26.8.4 test 1/1. Next: full suites and Astra delta review on the final code.
+  R3.1 commits stay local. E–L and stage 6.2 are outside this round.
+
+## 2026-12-27 - stage 6.1.1, corrections after the second review, ready for a third one
+
+- Branch `feature/schedule-stabilization`, corrections on top of `ce15372`. Local commits only: not
+  pushed, not merged. No migration; the schedule stays off by default; stage 6.2 is not started.
+- One rule behind most corrections: a command counts only together with what its author was shown.
+- Server:
+  - medicine names are compared after Unicode normalization; an unreadable unit adds a question
+    about a manual decrease instead of hiding the decrease;
+  - one version of a plan is replaced once and only within its course; a client that does not know
+    the days of a time cannot change them; the same hour in another zone is a new dose;
+  - a transfer of local reminders names today's doses it was based on and is refused if they changed;
+  - a mark can carry the confirmed expiry, a change of times the version of the plan on screen;
+  - every dose that can be marked can also be checked for manual decreases, however old it is;
+  - the schema digest describes the catalog objects in use like all other tables. The schema itself
+    is unchanged, the digest is new. Hashes of commands from earlier clients are unchanged.
+- Web:
+  - buttons of a plan card, consent to an expired batch and answers about manual decreases are asked
+    again once their subject has changed, and what was typed is kept;
+  - a dose of a finished course asks for its day after midnight;
+  - the form no longer advises returning medicine to the stock in order to mark a dose.
+- `backend/tests/test_schedule_invariants.py` checks ten rules after every step of random sequences
+  of commands from two devices. `TIMED_WALKS=24` runs more of them than the ordinary run.
+- Four existing tests changed: two expect the added fields and the days a page has read, one expects
+  the new advice, one helper waits for response bodies as well. No check was loosened.
+- Checks on disposable PostgreSQL 17.12, two clusters (`C` and ICU `ru-RU`): backend 231 passed and
+  2 skipped on each; the skipped ones separately: catalog speed test, Keycloak 26.8.4. Web 183/183,
+  both builds, migrations down to nothing and up, `verify.sql`, `verify_data.sql`, TLS `verify-full`.
+- Edge with the real API and database, real mouse events: every corrected case, midnight, lost
+  connection; sign-in, import, switch and transfer of reminders through the real Keycloak.
+- Not checked: physical phones and a real screen reader. The `Tests` workflow has not run, because
+  nothing was pushed.
+- Next: a third independent review of this branch. Nothing else before it.
+
+## 2026-12-27 - stage 6.1.1, corrections after the first review, ready for a second one
+
+- Branch `feature/schedule-stabilization`, corrections on top of `96a0a7f`. Local commits only: not
+  pushed, not merged. No migration; the schedule stays off by default; stage 6.2 is not started.
+- Server:
+  - medicine names are compared without regard to case under any database locale;
+  - a change to the times of a plan raises the version of the plan, so a dose change or an end
+    sent from an outdated page is refused instead of losing or restoring a time;
+  - undoing a counted dose restores each decrease at the time it was made;
+  - the same time may end and come back later within one plan, but is never due twice on a day;
+  - the schema digest also covers schema privileges and the catalog tables the server reads. The
+    schema itself is unchanged, the digest is new;
+  - simultaneous readiness requests share one check that is never older than the request.
+- Web:
+  - a refusal followed by a lost connection keeps the form and everything typed;
+  - forms and confirmations send the version the user has seen, also after a background update;
+  - a dose change on the last day of a course explains itself and never creates an endless plan;
+  - after midnight the new first day is calculated again and shown before it is sent;
+  - a plan that has ended is named as the reason instead of a button that does nothing.
+- Three existing server tests ended or replaced a plan with the version from before its times were
+  changed. They now expect `stale_version` first and then use the current version. A helper that
+  moved ledger entries in time to avoid a known defect is removed. No check was loosened.
+- Decision: `docs/SCHEDULE_API.md` now states the limit of 1000 answers in one mark.
+- Checks on disposable PostgreSQL 17.12, two clusters (`C` and ICU `ru-RU`): backend 189 passed and
+  2 skipped on each; the skipped ones separately: catalog speed test, Keycloak 26.8.4. Web 155/155,
+  both builds, migrations down to nothing and up, `verify.sql`, `verify_data.sql`, backup and restore.
+- An earlier full run on `C` had one failure in the catalog tests: a query met its one-second limit
+  while the Web build was running on the same computer. The repeated run without it passed.
+- Every correction was removed once in a private copy: tests notice all 20 server and 26 Web cases.
+- Edge with the real API and database: lost connection, outdated pages, last day of a course and
+  midnight on a shifted clock, then a real midnight with four pages, two of them offline. One more run went through the real Keycloak sign-in.
+- PostgreSQL over TLS, `verify-full`: a trusted certificate works; an unknown authority, another
+  host, an expired certificate, a missing authority file and a server without TLS are refused.
+- Not checked: physical phones and a real screen reader. The `Tests` workflow has not run, because
+  nothing was pushed.
+- Next: a second independent review of this branch. Nothing else before it.
+
+## 2026-12-25 - stage 6.1.1, schedule stabilization, ready for review
+
+- Branch `feature/schedule-stabilization` from `336b8ac`. Not merged. No migration was
+  needed: `0009`, the database constraints and row security are unchanged. The schedule
+  stays off by default, `main` and production are untouched.
+- Schema contract: readiness and every inventory write compare a digest of the `app`,
+  `auth` and `sync` schemas with the ones this server was tested with. An older, weakened
+  or later schema gives `503 schema_incompatible` and nothing is recorded. A later schema
+  is accepted only after its digest is added to `TIMED_TESTED_SCHEMA_CONTRACTS`.
+- Manual decrease and dose: the server itself finds the decreases that may already be the
+  dose and refuses the mark until each one is answered. In a personal cabinet a decrease can
+  be counted as the dose, once; an amount that differs from the dose needs a confirmation.
+  In a shared cabinet nothing is counted, because undoing it could reveal a private intake.
+- Undoing a counted dose does not return the medicine to the stock unless the user says so.
+- A dose change keeps the first and last day of every time and does not revive finished
+  ones. Advice about a moved time appears only for a time added today, as a question.
+- Midnight and lost connection: open forms keep their input, the day changes only after an
+  answer from the server, old data is marked as such and cannot be used for marking.
+- Tests first failed on `336b8ac`: 30 server cases and 18 Web cases. The three gaps found
+  by mutation testing are covered; all 14 server and 17 Web mutations are detected.
+- Checks on disposable PostgreSQL 17: backend 163 passed, catalog speed test and Keycloak
+  26.8.4 1/1 separately; Web 131/131 and both builds; migrations up and down, `verify.sql`,
+  `verify_data.sql`, backup and restore; old and new code on schemas `0008` and `0009`.
+- Edge: 30 checks across a real midnight with two profiles, one of them offline, plus the
+  earlier scenarios (46 + 35 + 30). Screenshots exposed a broken frame around wrapped
+  confirmations and a stale balance beside the question; both are fixed.
+- The first CI run failed on one new test that gave two decreases the same moment and
+  expected a fixed order. Only the test was wrong; the schema digest matches on Linux.
+- Speed on 300,000 ledger rows: finding the decreases takes about 0.3 s.
+- Limits: a decrease made after the dose only gets a reminder; leaving the tab still
+  clears open forms for privacy; server code `336b8ac` does not have the new protection,
+  so keep the schedule `off` or `read_only` after such a rollback.
+
 ## 2026-12-25 - stage 6.1 completed in `development`
 
 - [PR #13](https://github.com/Tilekich/TiMed/pull/13) merged with a merge commit,

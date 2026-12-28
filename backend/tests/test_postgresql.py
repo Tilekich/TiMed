@@ -45,6 +45,10 @@ def test_migration_lifecycle(local_postgresql):
                     GROUP BY n.nspname ORDER BY n.nspname
                 """)).all() == [("app", 14), ("catalog", 16), ("ingest", 4), ("sync", 3)]
                 assert connection.scalar(text("SELECT count(*) FROM catalog.reviewed_gtins")) == 0
+            # A connection alone is not enough: this server needs the schema it was tested with.
+            old = client.get("/v1/health/ready")
+            assert (old.status_code, old.json()) == (503, {"status": "schema_incompatible"})
+            command.upgrade(al, "head")
             assert client.get("/v1/health/ready").json() == {"status": "ok"}
         finally:
             command.downgrade(al, "base")

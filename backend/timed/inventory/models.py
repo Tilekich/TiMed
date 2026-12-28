@@ -1,11 +1,13 @@
 from calendar import monthrange
 from datetime import UTC, date, datetime
 from decimal import Decimal
-from typing import Annotated, Generic, Literal, TypeVar
+from itertools import pairwise
+from typing import Annotated, ClassVar, Generic, Literal, TypeVar
 from uuid import UUID
 
 from pydantic import (
-    AfterValidator, AwareDatetime, BaseModel, BeforeValidator, ConfigDict, Field, StringConstraints, model_validator,
+    AfterValidator, AwareDatetime, BaseModel, BeforeValidator, ConfigDict, Field, StringConstraints, model_serializer,
+    model_validator,
 )
 
 
@@ -159,6 +161,8 @@ class ChangeStock(CommandBase):
 
 
 CalendarDate = Annotated[date, BeforeValidator(iso_date)]
+# How many decreases made by hand one command can explain.
+MAX_ANSWERS = 1000
 ClockTime = Annotated[str, StringConstraints(strict=True, pattern=r"^([01][0-9]|2[0-3]):[0-5][0-9]$")]
 ZoneName = Annotated[str, StringConstraints(strict=True, pattern=r"^[A-Za-z][A-Za-z0-9_+/-]{0,63}$")]
 Dose = Annotated[Quantity, AfterValidator(positive)]
@@ -174,10 +178,27 @@ class ScheduleCommand(CommandBase):
 AdditionalDose = Annotated[bool, Field(strict=True)]
 
 
-class NewSlot(Input):
+class LaterFields(Input):
+    """Fields added after commands were already sent: unset ones must not change the hash of a repeated request."""
+    later: ClassVar[tuple[str, ...]] = ()
+
+    @model_serializer(mode="wrap")
+    def omit_unset(self, serialize):
+        data = serialize(self)
+        for name in self.later:
+            if getattr(self, name) == type(self).model_fields[name].default:
+                data.pop(name, None)
+        return data
+
+
+class NewSlot(LaterFields):
+    later = ("starts_on", "ends_on")
     id: UUID
     local_time: ClockTime
     remind_before_min: ReminderLead | None = None
+    # Its own days inside the plan, so that changing a dose keeps "from tomorrow" and "until Friday".
+    starts_on: CalendarDate | None = None
+    ends_on: CalendarDate | None = None
 
 
 class ReplacedPlan(Input):
@@ -201,7 +222,16 @@ class CreatePlan(ScheduleCommand):
     def validate_plan(self):
         if self.ends_on is not None and self.ends_on < self.starts_on:
             raise ValueError("The last day precedes the first")
-        if any(len({getattr(slot, key) for slot in self.slots}) != len(self.slots) for key in ("id", "local_time")):
+        for slot in self.slots:
+            first, last = slot.starts_on or self.starts_on, slot.ends_on or self.ends_on
+            if first < self.starts_on or (last is not None and (last < first or (self.ends_on or last) < last)):
+                raise ValueError("A time lies outside its plan")
+        if len({slot.id for slot in self.slots}) != len(self.slots):
+            raise ValueError("Repeated time")
+        # The same time may pause and come back, but never be due twice on one day.
+        days = sorted((slot.local_time, slot.starts_on or self.starts_on, slot.ends_on or self.ends_on or date.max)
+                      for slot in self.slots)
+        if any(earlier[0] == later[0] and later[1] <= earlier[2] for earlier, later in pairwise(days)):
             raise ValueError("Repeated time")
         return self
 
@@ -218,18 +248,23 @@ class SharePlan(ScheduleCommand):
     visibility: Visibility
 
 
-class AddSlot(ScheduleCommand):
+class AddSlot(ScheduleCommand, LaterFields):
+    later = ("plan_version",)
     kind: Literal["slot.add"]
     plan_id: UUID
+    # The plan as it was shown: its other times are what the user has judged the new one by.
+    plan_version: Version | None = None
     local_time: ClockTime
     starts_on: CalendarDate
     remind_before_min: ReminderLead | None = None
     additional_dose: AdditionalDose = False
 
 
-class EndSlot(ScheduleCommand):
+class EndSlot(ScheduleCommand, LaterFields):
+    later = ("plan_version",)
     kind: Literal["slot.end"]
     base_version: Version
+    plan_version: Version | None = None
     last_day: CalendarDate
 
 
@@ -246,20 +281,42 @@ class MarkIntake(ScheduleCommand):
     base_version: Annotated[int, Field(strict=True, ge=0, le=2**63 - 1)]
 
 
-class TakeIntake(MarkIntake):
+class ManualDebit(Input):
+    """What the user said about a decrease made by hand: this very dose, or something else."""
+    id: UUID
+    answer: Literal["same", "separate"]
+
+
+class TakeIntake(MarkIntake, LaterFields):
+    later = ("manual_debits", "confirm_partial", "confirmed_expiry")
     kind: Literal["intake.take"]
     batch_id: UUID
     taken_at: UTCInstant | None = None
     confirm_expired: Annotated[bool, Field(strict=True)] = False
+    # The expiry that was on the screen: a date corrected since then needs a new confirmation.
+    confirmed_expiry: CalendarDate | None = None
+    # Missing means that the client has shown none.
+    manual_debits: list[ManualDebit] | None = Field(default=None, max_length=MAX_ANSWERS)
+    # The user has seen that the decreases answered as "same" do not add up to exactly one dose.
+    confirm_partial: Annotated[bool, Field(strict=True)] = False
+
+    @model_validator(mode="after")
+    def distinct_debits(self):
+        if len({row.id for row in self.manual_debits or []}) != len(self.manual_debits or []):
+            raise ValueError("Repeated decrease")
+        return self
 
 
 class MissIntake(MarkIntake):
     kind: Literal["intake.miss"]
 
 
-class UndoIntake(ScheduleCommand):
+class UndoIntake(ScheduleCommand, LaterFields):
+    later = ("medicine_returned",)
     kind: Literal["intake.undo"]
     base_version: Version
+    # Matters only for a dose that replaced a decrease made by hand. By default that decrease comes back.
+    medicine_returned: Annotated[bool, Field(strict=True)] = False
 
 
 InventoryCommand = Annotated[

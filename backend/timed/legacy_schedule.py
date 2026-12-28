@@ -10,9 +10,13 @@ from pydantic import Field, model_validator
 from sqlalchemy import text
 
 from timed.inventory.changes import CommandFailure
-from timed.inventory.models import CalendarDate, ClockTime, Dose, Input, NewSlot, ZoneName
+from timed.inventory.models import (
+    MAX_ANSWERS, CalendarDate, ClockTime, Dose, Input, LaterFields, NewSlot, ZoneName,
+)
 from timed.inventory.routes import SCHEDULE_REFUSALS
-from timed.inventory.schedule import MAX_ACTIVE_SLOTS, add_plan, day_start, debits_by_hand, load_zone, today
+from timed.inventory.schedule import (
+    MAX_ACTIVE_SLOTS, add_plan, day_start, debits_by_hand, load_zone, taken_today, today,
+)
 from timed.legacy_cutover import browser_matches, require_origin, require_record
 from timed.legacy_import import LegacyID, Plan, digest, encode, fail, legacy_id, scoped, submit
 
@@ -31,7 +35,14 @@ class Group(Input):
     reminders: list[Reminder] = Field(min_length=1, max_length=MAX_ACTIVE_SLOTS)
 
 
-class Transfer(Input):
+class ShownMark(Input):
+    id: UUID
+    # Zero for a dose that was counted during an earlier transfer.
+    version: int = Field(strict=True, ge=0, le=2**63 - 1)
+
+
+class Transfer(LaterFields):
+    later = ("marks",)
     command_id: UUID
     plan: Plan
     zone: ZoneName
@@ -41,7 +52,9 @@ class Transfer(Input):
     already_counted: list[LegacyID] = Field(max_length=MAX_ACTIVE_SLOTS)
     history: Literal["all", "transition_day"]
     # Today's manual decreases of these medicines that the user has seen while answering.
-    debits: list[UUID] = Field(default_factory=list, max_length=1000)
+    debits: list[UUID] = Field(default_factory=list, max_length=MAX_ANSWERS)
+    # Doses of today that the user has seen in the server schedule. Missing means that none were shown.
+    marks: list[ShownMark] | None = Field(default=None, max_length=MAX_ANSWERS)
 
     @model_validator(mode="after")
     def references(self):
@@ -141,6 +154,10 @@ def transfer(request, household_id, cabinet_id, data, identity):
             if not {row.id for row in debits if row.item_id in items} <= set(data.debits):
                 # The answers about today were given without knowing of this decrease.
                 raise fail(409, "manual_debits_changed")
+            marked = {(row.id, row.version) for row in taken_today(session, household_id, list(items), zone)}
+            if marked != {(row.id, row.version) for row in data.marks or []}:
+                # Marked or withdrawn meanwhile: whether a reminder is the same dose has to be answered anew.
+                raise fail(409, "marks_changed")
             for group in data.groups:
                 first = min(row.id for row in group.reminders)
                 add_plan(session, scope, legacy_id(imported.id, "schedule", first),
@@ -178,18 +195,24 @@ def progress(request, household_id, cabinet_id, data, identity):
     with scoped(request, household_id, cabinet_id, identity=identity) as (session, scope):
         imported = require_active(request, session, scope, data.plan)
         try:
-            since = day_start(load_zone(session, data.zone))
+            zone = load_zone(session, data.zone)
+            since = day_start(zone)
         except CommandFailure as error:
             raise fail(409, error.reason) from None
         debits = debits_by_hand(session, household_id, since)
+        medicines = {legacy_id(imported.id, "item", row.id): row.id for row in data.plan.batches}
+        taken = taken_today(session, household_id, list(medicines), zone)
         moved = set(session.scalars(text("SELECT slot_id FROM app.transferred_slots WHERE import_id = :id"),
                                     {"id": imported.id}))
-    medicines = {legacy_id(imported.id, "item", row.id): row.id for row in data.plan.batches}
     return {
         "import_id": str(imported.id),
         "transferred": [row.id for row in data.plan.reminders if legacy_id(imported.id, "slot", row.id) in moved],
         "debits": [{"id": str(row.id), "med_id": medicines[row.item_id], "quantity": format(row.quantity, "f"),
                     "occurred_at": row.occurred_at.isoformat()} for row in debits if row.item_id in medicines],
+        # Doses of today that a server plan of the same medicine already holds.
+        "taken_today": [{"id": str(row.id), "version": row.version, "med_id": medicines[row.item_id],
+                         "local_day": row.local_day.isoformat(), "time": f"{row.local_time:%H:%M}",
+                         "quantity": format(row.quantity, "f")} for row in taken],
     }
 
 

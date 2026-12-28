@@ -192,20 +192,27 @@ def test_plan_and_time_lifecycle(plans):
     plans.refuse(api.payload("slot.add", plan_id=plan, local_time="08:00", starts_on=day(3)), 409, "time_in_use")
 
     # A new dose is a new plan; the old one ends in the same transaction.
-    plans.refuse(api.payload("plan.create", item_id=item, dose="2", starts_on=day(-1), zone=ZONE,
-                             slots=[{"id": str(uuid4()), "local_time": "08:00"}],
-                             replaces={"plan_id": plan, "base_version": 1}), 409, "plan_has_marks")
-    new_plan, _ = plans.plan(item, dose="2", starts_on=day(1), replaces={"plan_id": plan, "base_version": 1})
+    def replace(version):
+        return api.payload("plan.create", item_id=item, dose="2", starts_on=day(-1), zone=ZONE,
+                           slots=[{"id": str(uuid4()), "local_time": "08:00"}],
+                           replaces={"plan_id": plan, "base_version": version})
+
+    # Each of the four changes to its times has raised the version of the plan, a mark has not.
+    seen = plans.plans()[0]["version"]
+    assert seen == 5
+    plans.refuse(replace(1), 409, "stale_version")
+    plans.refuse(replace(seen), 409, "plan_has_marks")
+    new_plan, _ = plans.plan(item, dose="2", starts_on=day(1), replaces={"plan_id": plan, "base_version": seen})
     current = {row["id"]: row for row in plans.plans()}
     assert current[plan]["ends_on"] == day() and current[new_plan]["dose"] == "2"
     assert [(row["quantity"], row["local_time"]) for row in plans.intakes(day(1))] == [("2", "08:00")]
-    plans.refuse(api.payload("plan.end", plan, base_version=2, last_day=day(2)), 422, "day_outside_plan")
+    plans.refuse(api.payload("plan.end", plan, base_version=seen + 1, last_day=day(2)), 422, "day_outside_plan")
 
     # Created by mistake and never used: it disappears. A used one can only be ended.
     plans.ok(api.payload("plan.end", new_plan, base_version=1, last_day=day()))
     assert [row["id"] for row in plans.plans(status="all")] == [plan]
     plans.refuse(api.payload("plan.end", new_plan, base_version=2, last_day=day()), 404, "not_found")
-    plans.ok(api.payload("plan.end", plan, base_version=2, last_day=day(-1)))
+    plans.ok(api.payload("plan.end", plan, base_version=seen + 1, last_day=day(-1)))
     assert plans.plans() == [] and len(plans.plans(status="all")) == 1
     api.check_ledger(batch, "49", 2)
 

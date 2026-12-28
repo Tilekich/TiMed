@@ -44,6 +44,9 @@ def _transaction(request: Request, household_id: UUID, *, writing: bool = False)
             if writing:
                 if not session.scalar(_ALLOWED, {**params, "writing": True}):
                     raise HTTPException(403, "Inventory write access required", headers=_NO_STORE)
+                if not request.app.state.schema_contract.holds(session):
+                    # Nothing is recorded, so the client keeps its command and may repeat it later.
+                    raise HTTPException(503, "schema_incompatible", headers=_NO_STORE)
                 try:
                     session.execute(text("SELECT app.lock_group(:household)"), params)
                 except DBAPIError as error:
