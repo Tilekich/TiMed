@@ -71,6 +71,22 @@ def test_different_names_bring_no_question(hand):
     plans.ok(plans.take(slot, day(), batch))
 
 
+def test_a_new_namesake_after_the_preview_still_requires_an_answer(hand):
+    plans, stock = hand.plans, hand.api
+    place = stock.apply("place.create", name="Synthetic shelf")
+    item, batch = named_stock(stock, place, "Test ß")
+    _, slot = plans.plan(item)
+    assert hand.listed(slot).json()["items"] == []
+    body = plans.take(slot, day(), batch, manual_debits=[])
+
+    _, twin = named_stock(stock, place, "TEST ẞ")
+    seen = hand.debit(twin)
+    plans.refuse(body, 409, "manual_debits_changed")
+    assert [(row["id"], row["countable"]) for row in hand.listed(slot).json()["items"]] == [(seen, False)]
+    stock.check_ledger(batch, "20", 1)
+    stock.check_ledger(twin, "19", 2)
+
+
 # Missing data is never "nothing was found"
 
 HIDDEN_UNITS = ("ALTER TABLE catalog.units ENABLE ROW LEVEL SECURITY", "ALTER TABLE catalog.units DISABLE ROW LEVEL SECURITY")

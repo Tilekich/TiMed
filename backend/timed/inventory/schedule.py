@@ -2,7 +2,6 @@
 
 from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal
-from functools import cache
 from unicodedata import normalize
 from uuid import UUID, uuid5
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -78,6 +77,11 @@ def debits_by_hand(session: Session, household_id: UUID, since: datetime):
     """), {"household": household_id, "since": since}).all()
 
 
+def _medicine_name_key(name: str) -> str:
+    # Full Unicode folding handles expansions such as ß → ss, regardless of the cluster locale.
+    return " ".join(normalize("NFKC", normalize("NFKC", name).casefold()).split())
+
+
 def open_debits(session: Session, scope: dict, slot, local_day: date):
     """Decreases made by hand that may already be this dose. Only the user can tell.
 
@@ -88,22 +92,23 @@ def open_debits(session: Session, scope: dict, slot, local_day: date):
     """
     zone = ZoneInfo(slot.zone)
     since = min(due_at(local_day, time(), zone), due_at(local_day, slot.local_time, zone) - EARLY_DEBIT)
-
-    @cache
-    def name_key(name: str) -> str:
-        # Full Unicode folding handles expansions such as ß → ss, regardless of the cluster locale.
-        return " ".join(normalize("NFKC", normalize("NFKC", name).casefold()).split())
-
-    # Keep the time, unit and visibility filters in SQL. Stream candidates so unmatched rows aren't buffered
-    # as a whole for an old dose with a long window. The same comparison serves the list and the locked write.
-    query = text("""
+    # Match visible item names once before scanning the ledger. The write holds the group lock for both reads;
+    # a preview followed by a concurrent edit is checked again under that lock.
+    names = dict(session.execute(text("""
+        SELECT id, display_name FROM app.items WHERE household_id = :household
+    """), scope).tuples().all())
+    planned_name = names.pop(slot.item_id, None)
+    if planned_name is None:
+        return []
+    key = _medicine_name_key(planned_name)
+    items = [slot.item_id, *(item for item, name in names.items() if _medicine_name_key(name) == key)]
+    return session.execute(text("""
         WITH medicine AS (
-            SELECT i.id, u.dimension, i.display_name
+            SELECT i.id, u.dimension
             FROM app.items i LEFT JOIN catalog.units u ON u.code = i.unit
             WHERE i.household_id = :household AND i.id = :item
         )
         SELECT m.id, m.batch_id, i.display_name, i.unit, -m.delta AS quantity, m.occurred_at,
-               i.id = x.id AS same_item, x.display_name AS planned_name,
                i.id = x.id AND b.cabinet_id = :cabinet AND b.deleted_at IS NULL
                  AND EXISTS (SELECT FROM sync.commands c WHERE c.id = m.command_id AND c.actor_id = app.actor())
                  -- Undoing such a dose adds an entry that other members would see beside an unexplained balance.
@@ -113,14 +118,11 @@ def open_debits(session: Session, scope: dict, slot, local_day: date):
         LEFT JOIN catalog.units u ON u.code = i.unit
         JOIN app.batches b ON b.household_id = i.household_id AND b.item_id = i.id
         JOIN app.movements m ON m.household_id = b.household_id AND m.batch_id = b.id
-        WHERE (i.id = x.id OR coalesce(u.dimension = x.dimension, true))
+        WHERE i.id = ANY(:items) AND (i.id = x.id OR coalesce(u.dimension = x.dimension, true))
           AND m.kind = 'adjust' AND m.delta < 0 AND m.occurred_at >= :since
           AND NOT EXISTS (SELECT FROM app.movements r WHERE r.reverses = m.id)
         ORDER BY m.occurred_at, m.id
-    """)
-    with session.execute(query, {**scope, "item": slot.item_id, "since": since},
-                         execution_options={"yield_per": 256}) as candidates:
-        return [row for row in candidates if row.same_item or name_key(row.display_name) == name_key(row.planned_name)]
+    """), {**scope, "item": slot.item_id, "items": items, "since": since}).all()
 
 
 def _counted_debits(session: Session, scope: dict, slot, command: TakeIntake, version: int) -> list:

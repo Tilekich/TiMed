@@ -24,7 +24,15 @@
   reproduced the bypass with a fresh ID; both orders, `resolve_only`, a concrete date and successful
   replay passed in 6 focused ICU tests. Same backend/API files as B and C. Web 184/184 and both builds passed.
 - Last completed code commit: `ec37ac2` (C). Checkpoint CI passed on `6714e07`.
-- Next: full PostgreSQL suites on both locales and independent Astra review.
+- Astra independently passed A, C and D at `a3443c8`. B needed another change: the first Unicode
+  query sorted too many unrelated movements and a 200-day lookup received a statement timeout
+  with 300,000 synthetic movements. B now folds visible item names once and uses their IDs in
+  the ledger query, retaining the unit and row visibility checks. The same 300,000-row probe
+  returned identical lists and all requests succeeded (200-day median: 789 ms baseline,
+  811 ms fixed; 7-day median: 320 ms baseline, 56 ms fixed). A new namesake after the preview
+  still requires an answer on submission (C: 1 passed); 11 focused ICU tests passed.
+- Last completed code commit before the B follow-up: `a3443c8` (D). Web 184/184, normal build
+  and separate Keycloak 26.8.4 test 1/1. Next: full suites and Astra delta review on the final code.
   R3.1 commits stay local. E–L and stage 6.2 are outside this round.
 
 ## 2026-12-27 - stage 6.1.1, corrections after the second review, ready for a third one
